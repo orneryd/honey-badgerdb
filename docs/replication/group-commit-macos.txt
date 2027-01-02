@@ -1,0 +1,35 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/orneryd/nornicdb/pkg/storage
+cpu: Apple M2 Max
+BenchmarkHBDBGroupCommit/direct-sync           	     120	     67462 ns/op	     99750 p95-ns/ack	   31981 B/op	     251 allocs/op
+BenchmarkHBDBGroupCommit/direct-sync           	     120	     71843 ns/op	     87958 p95-ns/ack	   31981 B/op	     251 allocs/op
+BenchmarkHBDBGroupCommit/direct-sync           	     120	     70261 ns/op	     77458 p95-ns/ack	   31980 B/op	     251 allocs/op
+BenchmarkHBDBGroupCommit/direct-sync           	     120	     80426 ns/op	     93500 p95-ns/ack	   31980 B/op	     251 allocs/op
+BenchmarkHBDBGroupCommit/direct-sync           	     120	     56791 ns/op	     94750 p95-ns/ack	   31979 B/op	     251 allocs/op
+BenchmarkHBDBGroupCommit/direct-sync-8         	     120	     23999 ns/op	    325417 p95-ns/ack	   34436 B/op	     289 allocs/op
+BenchmarkHBDBGroupCommit/direct-sync-8         	     120	     28253 ns/op	    317416 p95-ns/ack	   34584 B/op	     290 allocs/op
+BenchmarkHBDBGroupCommit/direct-sync-8         	     120	     32318 ns/op	    364041 p95-ns/ack	   34313 B/op	     288 allocs/op
+BenchmarkHBDBGroupCommit/direct-sync-8         	     120	     38372 ns/op	    559875 p95-ns/ack	   34518 B/op	     290 allocs/op
+BenchmarkHBDBGroupCommit/direct-sync-8         	     120	     25235 ns/op	    335167 p95-ns/ack	   34375 B/op	     288 allocs/op
+BenchmarkHBDBGroupCommit/hbdb-group-sync       	     120	     63206 ns/op	     74875 p95-ns/ack	   31980 B/op	     251 allocs/op
+BenchmarkHBDBGroupCommit/hbdb-group-sync       	     120	     64227 ns/op	     75833 p95-ns/ack	   31979 B/op	     251 allocs/op
+BenchmarkHBDBGroupCommit/hbdb-group-sync       	     120	     65634 ns/op	     79334 p95-ns/ack	   31980 B/op	     251 allocs/op
+BenchmarkHBDBGroupCommit/hbdb-group-sync       	     120	     48631 ns/op	     59500 p95-ns/ack	   31979 B/op	     251 allocs/op
+BenchmarkHBDBGroupCommit/hbdb-group-sync       	     120	     74515 ns/op	    110292 p95-ns/ack	   31998 B/op	     251 allocs/op
+BenchmarkHBDBGroupCommit/hbdb-group-sync-8     	     120	     29712 ns/op	    422000 p95-ns/ack	   34356 B/op	     287 allocs/op
+BenchmarkHBDBGroupCommit/hbdb-group-sync-8     	     120	     32841 ns/op	    367834 p95-ns/ack	   34207 B/op	     285 allocs/op
+BenchmarkHBDBGroupCommit/hbdb-group-sync-8     	     120	     34722 ns/op	    438667 p95-ns/ack	   34264 B/op	     286 allocs/op
+BenchmarkHBDBGroupCommit/hbdb-group-sync-8     	     120	     24067 ns/op	    374000 p95-ns/ack	   34365 B/op	     288 allocs/op
+BenchmarkHBDBGroupCommit/hbdb-group-sync-8     	     120	     29614 ns/op	    353833 p95-ns/ack	   34156 B/op	     284 allocs/op
+BenchmarkHBDBGroupCommit/write-behind-wal-sync           	     120	   4598100 ns/op	   5110916 p95-ns/ack	   32956 B/op	     131 allocs/op
+BenchmarkHBDBGroupCommit/write-behind-wal-sync           	     120	   4333651 ns/op	   5027416 p95-ns/ack	   14162 B/op	     130 allocs/op
+BenchmarkHBDBGroupCommit/write-behind-wal-sync           	     120	   4888609 ns/op	   5215167 p95-ns/ack	   14194 B/op	     130 allocs/op
+BenchmarkHBDBGroupCommit/write-behind-wal-sync           	     120	   4575370 ns/op	   5159500 p95-ns/ack	   14213 B/op	     130 allocs/op
+BenchmarkHBDBGroupCommit/write-behind-wal-sync           	     120	   4996969 ns/op	   5410541 p95-ns/ack	   14193 B/op	     130 allocs/op
+BenchmarkHBDBGroupCommit/write-behind-wal-sync-8         	     120	   4074732 ns/op	  38965459 p95-ns/ack	   15217 B/op	     136 allocs/op
+BenchmarkHBDBGroupCommit/write-behind-wal-sync-8         	     120	   4068673 ns/op	  37958042 p95-ns/ack	   15045 B/op	     134 allocs/op
+BenchmarkHBDBGroupCommit/write-behind-wal-sync-8         	     120	   4026739 ns/op	  35008084 p95-ns/ack	   14941 B/op	     133 allocs/op
+BenchmarkHBDBGroupCommit/write-behind-wal-sync-8         	     120	   4067512 ns/op	  38959625 p95-ns/ack	   14973 B/op	     134 allocs/op
+BenchmarkHBDBGroupCommit/write-behind-wal-sync-8         	     120	   3861919 ns/op	  33142667 p95-ns/ack	   15176 B/op	     136 allocs/op
+PASS

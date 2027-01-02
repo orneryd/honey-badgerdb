@@ -157,7 +157,7 @@ GOMAXPROCS=4 go test -tags noui,nolocalllm ./pkg/storage -run '^$' \
   -bench '^BenchmarkNOR136WriteBehindCost$' -benchtime=250x -benchmem -count=5
 ```
 
-[Raw direct-write comparison](write-behind-direct-benchmarks.txt)
+[Raw direct-write comparison](write-behind-direct-benchmarks.txt) · [Matched-barrier group commit results](group-commit.md)
 
 The updated consumer passed standalone crash recovery, Raft leader
 failover, both regional layouts, and async and quorum HA promotion and

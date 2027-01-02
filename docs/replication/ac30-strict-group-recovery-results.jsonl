@@ -1,0 +1,3 @@
+{"strict_durability": true, "write_behind_active": false, "concurrent_clients": 8, "signal": "SIGKILL", "acknowledgements_recovered": 24}
+{"strict_durability": true, "write_behind_active": false, "concurrent_clients": 8, "signal": "SIGKILL", "acknowledgements_recovered": 24}
+{"strict_durability": true, "write_behind_active": false, "concurrent_clients": 8, "signal": "SIGKILL", "acknowledgements_recovered": 24}
