@@ -120,6 +120,10 @@ The CPU profiles were collected after timing. See the
 [raw samples](write-behind-benchmarks.tsv) and
 [ambient load measurements](write-behind-host-load.jsonl).
 
+The companion branch also has an authenticated standby-only promotion and
+reseed procedure. The current process results are in the
+[native two-node HA guide](native-two-node-ha.md).
+
 ## Real NornicDB server failover
 
 The [NornicDB integration candidate](https://github.com/orneryd/NornicDB/commit/431287b743f98adea5081f9e4b13d1bb993f7b43)
@@ -149,12 +153,12 @@ in the three candidate runs with single-attempt writes. Its cause remains
 unconfirmed. The [raw results](write-behind-server-failover.jsonl) retain the
 initial probe and all six single-attempt Raft outcomes.
 
-HA's storage adapter has no verified data-and-schema cut for promotion.
+At this revision the HA storage adapter lacked a verified data-and-schema cut for promotion.
 Async HA acknowledges before the replica catches up. Both conditions are
 present in the unmodified baseline. Multi-region startup registers its
 wrapper as the handler owner, while vote handlers live on the embedded local
-Raft replicator. The standalone and Raft checks passed. The merge gate
-remains blocked by HA and multi-region.
+Raft replicator. Standalone and Raft passed at this checkpoint. Later
+sections cover the regional fix and the native HA qualification.
 
 ## Follow-up on PR #30
 
@@ -195,8 +199,9 @@ policy permits a lagging tail at failover. Automatic HA promotion also needs
 a verified data-and-schema cut and independent proof that the old primary
 has lost write authority. Two-node quorum additionally needs a second live
 durable copy before it can acknowledge new writes after one server is lost.
-The documented HA guard stays in effect. The draft remains blocked by the HA
-acceptance criterion.
+At this checkpoint the HA guard rejected both promotion attempts. The
+later [native two-node qualification](native-two-node-ha.md) exercises
+promotion with operator-confirmed fencing and a standby-only recovery cut.
 
 The [raw server evidence](ac30-server-failover.jsonl) records acknowledgement
 IDs, coordinator choice and the five writes observed after rejoin. The full
@@ -256,8 +261,9 @@ with the standby offline. The standby's local acknowledgement setting was
 `async` in both fixtures. The primary's request controlled the standby sync.
 
 See the [raw results](ac30-ha-ack-results.jsonl). These fixtures cover process
-loss. HA promotion and old-primary rejoin remain gated on a verified
-data-and-schema cut and proof that the old primary lost write authority.
+loss. The later [native two-node qualification](native-two-node-ha.md)
+covers promotion and rejoin with a verified standby-only cut and
+operator-confirmed fencing.
 
 ### NornicDB operator UI
 
@@ -276,8 +282,8 @@ standby in each mode with write-behind enabled. Both standbys lacked a
 uniqueness constraint accepted by the primary. Both refused promotion.
 [Raw observations](ac30-standby-only-results.jsonl)
 
-The consumer now persists a local fence in its graph directory and refuses
-startup if that directory is fenced. An eligible promotion needs both a
-verified graph-and-schema checkpoint and independent proof of lost write
-authority. The [standby-only recovery contract](https://github.com/orneryd/NornicDB/blob/5d24f6fbe6c49612ee7e98c0f980fb839bc6094d/openspec/changes/distribution-control-plane/standby-only-recovery.md)
-describes the native schema, checkpoint and rejoin work that remains.
+The [follow-up native HA fixture](native-two-node-ha.md) verified promotion
+with the primary volume unavailable in both acknowledgement modes. Both
+standbys restored the constraint from their own native journal, persisted
+their primary role across restart, then accepted and caught up the returning
+server after an explicit reseed.
