@@ -86,7 +86,10 @@ and passes its storage options through the HBDB API.
      https://returning-node.example/admin/replication/reseed
    ```
 
-4. Read `GET /admin/replication` on both nodes. Check expected data and
+4. Read `GET /admin/replication` on both nodes. On the primary,
+   `native_recovery.local_target` is the current native journal cut and
+   `native_recovery.standby_durable` is the standby's confirmed cut for
+   that history when `native_recovery.ready` is true. Check expected data and
    constraints through the query API. In quorum mode a write can time out
    until the returning node resumes durable replication.
 
@@ -110,7 +113,9 @@ python3 /path/to/hbdb/docs/replication/ac30-native-ha-fixture.py \
 
 The fixture checks a constraint created after the initial checkpoint, disk
 loss, an authenticated promotion, restart in the promoted role, and
-catch-up after the original primary is reseeded. It writes during rejoin,
+catch-up after the original primary is reseeded. Before killing the primary,
+the fixture waits for the durable standby receipt of the captured primary
+journal cut. It writes during rejoin,
 then checks catch-up after another standby restart. It isolates an
 acknowledged primary-only tail in async mode and kills the quorum primary
 while a local write is still awaiting an acknowledgement.
@@ -153,9 +158,30 @@ reach the tested cut before resetting the guest.
 
 [Raw guest recovery results](ac30-native-ha-guest-reboot-results.jsonl)
 
+## Docker process-kill simulation
+
+The same harness accepts `--reset container`. Start its `prepare` phase
+as the container entry point with a fresh named volume and an architecture-
+matched Linux image containing Python and glibc. Mount the server binary
+and both Python files read-only. Keep the generated container hostname.
+After the host observes 16 acknowledgement records and the `armed` marker,
+run `docker kill --signal=KILL <test-container>` and check for exit 137.
+Run the harness's `recover` phase in a new container on the same volume,
+with a different generated hostname and the same files and arguments.
+Leave the fixture network isolated and keep a writable `/tmp`.
+
+Recovery ran in the replacement container. Each standby promoted after
+its primary store was made unavailable and recovered all eight verified
+writes plus the constraint created after checkpointing. This is the Docker
+process-kill simulation. The separate guest test exercises an abrupt Linux
+kernel reboot with a virtual disk. Both simulations keep the underlying
+physical disk powered.
+
+[Raw Docker results](ac30-native-ha-docker-results.jsonl)
+
 ## Other modes and rolling upgrades
 
-The same NornicDB build passed the [existing real-server process
+The [initial qualified NornicDB build][initial-candidate] passed the [existing real-server process
 fixture](check-server-failover.py) with write-behind in all four additional
 layouts tested. Standalone recovered 114 acknowledged writes from the
 original store. Raft, multi-region 3+1, and multi-region 3+3 recovered 11,
@@ -197,7 +223,7 @@ in addition to the existing graph acknowledgement. These timings apply
 to the loopback fixture, including its heartbeat and batching settings.
 
 Build the previous [NornicDB revision][previous] and the
-[companion commit][companion] with the same tags. Use the [latency
+[initial qualified build][initial-candidate] with the same tags. Use the [latency
 runner](ac30-native-ha-latency.py) and a fresh directory.
 
 ```sh
@@ -210,4 +236,5 @@ python3 docs/replication/ac30-native-ha-latency.py \
 
 [previous]: https://github.com/orneryd/NornicDB/commit/a15d9b3c53443736b54b9281ca2cb2f162c0dc15
 
-[companion]: https://github.com/orneryd/NornicDB/commit/115583adebefd3fa20d53881c29c50b784b966fb
+[initial-candidate]: https://github.com/orneryd/NornicDB/commit/115583adebefd3fa20d53881c29c50b784b966fb
+[companion]: https://github.com/orneryd/NornicDB/commit/ffbd971df76a6453e7d2e4acf06221b26c6bddf5

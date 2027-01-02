@@ -172,6 +172,22 @@ def staged(root):
     pointer = json.loads((root / "received.json").read_text())
     return json.loads((root / pointer["Stage"] / "staging.json").read_text())
 
+def wait_for_native_receipt(primary):
+    def progress():
+        status, body = admin(primary, "")
+        if status != 200 or "native_recovery" not in body:
+            raise ProbeError(f"native recovery progress unavailable: {status}, {body}")
+        return body["native_recovery"]
+
+    target = wait_for("native journal target", lambda: progress()["local_target"])
+
+    def received():
+        current = progress()
+        return current["ready"] and current["standby_durable"] >= target
+
+    wait_for(f"durable native receipt through {target}", received)
+
+
 def run(binary, root, mode):
     primary, standby = node_set(binary, root / mode, 2)
     settings = ha_settings(primary, "standby", mode)
@@ -182,12 +198,11 @@ def run(binary, root, mode):
         wait_for("standby startup", lambda: standby.query("RETURN 1"))
         path = standby.directory / "store" / "ha-native"
         baseline = wait_for("native checkpoint", lambda: staged(path))
-        prior = staged(path)["Received"]
         primary.query("CREATE CONSTRAINT promotion_unique FOR (n:FailoverProbe) REQUIRE n.seq IS UNIQUE")
         for sequence in range(8):
             primary.write(sequence)
         wait_for("standby graph catches up", lambda: standby.records() == set(range(8)))
-        wait_for("native receiver catches up", lambda: staged(path)["Received"] >= prior + 9)
+        wait_for_native_receipt(primary)
         assert all(node.write_behind_enabled() for node in (primary, standby))
         evidence = {"peer": primary.address, "resource": "loopback-fixture-primary",
                     "reference": "fixture-sigkill-and-volume-removal", "powered_off": True}

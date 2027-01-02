@@ -1,0 +1,3 @@
+{"signal":"SIGKILL","exit_code":137,"acknowledgements_observed":16}
+{"mode": "async", "reset": "container", "instance_changed": true, "graph_writes_recovered": 8, "post_checkpoint_constraint": true, "primary_volume_available": false}
+{"mode": "quorum", "reset": "container", "instance_changed": true, "graph_writes_recovered": 8, "post_checkpoint_constraint": true, "primary_volume_available": false}
