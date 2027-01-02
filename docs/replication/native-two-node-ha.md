@@ -141,7 +141,8 @@ starts each standby and promotes it from its local archive.
 
 Run the fixture in a disposable Linux VM with no host data mounts. Copy the
 two Python fixtures and a Linux server build from the companion commit to
-the guest. Keep a copy of prepare-phase output outside the guest.
+the guest. Persist those harness files before starting the prepare phase.
+Keep a copy of prepare-phase output outside the guest.
 
 ```sh
 python3 ac30-native-ha-guest-reboot.py prepare ./nornic-ha ./guest-recovery
@@ -152,8 +153,10 @@ python3 ac30-native-ha-guest-reboot.py recover ./nornic-ha ./guest-recovery
 
 Both modes promoted with all eight expected writes and the uniqueness
 constraint added after checkpointing. The tested guest was Ubuntu 24.04
-arm64 on Lima/VZ with a virtual disk. The physical host and SSD remained
-powered. Async recovery in this fixture waited for the standby archive to
+arm64 on Lima/VZ with a virtual disk. On the final run, the server executable
+had to be recopied after reboot before starting the standby. Recovery used
+the original standby data from the interrupted guest. The physical host
+and SSD remained powered. Async recovery in this fixture waited for the standby archive to
 reach the tested cut before resetting the guest.
 
 [Raw guest recovery results](ac30-native-ha-guest-reboot-results.jsonl)
