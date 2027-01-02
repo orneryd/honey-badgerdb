@@ -1,0 +1,903 @@
+diff --git a/pkg/replication/command_capacity_test.go b/pkg/replication/command_capacity_test.go
+index 2cd9b284f..94fc85d9c 100644
+--- a/pkg/replication/command_capacity_test.go
++++ b/pkg/replication/command_capacity_test.go
+@@ -40 +40 @@ func TestAcceptedCommandCapacityRejectsBeforeQueueOwnership(t *testing.T) {
+-	require.Empty(t, adapter.walQueue)
++	require.Zero(t, adapter.journalWriter.Queued())
+diff --git a/pkg/replication/retired_container_memory_test.go b/pkg/replication/retired_container_memory_test.go
+index 372c1273e..798179602 100644
+--- a/pkg/replication/retired_container_memory_test.go
++++ b/pkg/replication/retired_container_memory_test.go
+@@ -5,0 +6 @@ import (
++	"time"
+@@ -8 +9 @@ import (
+-	"github.com/orneryd/nornicdb/pkg/storage"
++	hbdbreplication "github.com/orneryd/hbdb/replication"
+@@ -27 +28 @@ func TestRetiredReplicationBatchCollectible(t *testing.T) {
+-	wal, err := storage.NewWAL(t.TempDir(), nil)
++	writer, err := hbdbreplication.NewJournalWriter[*walWriteRequest](1, 1, time.Hour)
+@@ -29,2 +29,0 @@ func TestRetiredReplicationBatchCollectible(t *testing.T) {
+-	t.Cleanup(func() { _ = wal.Close() })
+-	owner := &StorageAdapter{wal: wal}
+@@ -32,2 +31 @@ func TestRetiredReplicationBatchCollectible(t *testing.T) {
+-		request := &walWriteRequest{barrier: true, done: make(chan walCompletion, 1)}
+-		owner.walBatch = []*walWriteRequest{request}
++		request := &walWriteRequest{done: make(chan walCompletion, 1)}
+@@ -35,2 +33,9 @@ func TestRetiredReplicationBatchCollectible(t *testing.T) {
+-		owner.flushWALBatch(false)
+-		require.Equal(t, wal.Sequence(), (<-request.done).position)
++		require.NoError(t, writer.Enqueue(request))
++		writer.CloseAdmission()
++		stop := make(chan struct{})
++		close(stop)
++		writer.Run(stop, func(batch []*walWriteRequest) {
++			require.Len(t, batch, 1)
++			batch[0].complete(walCompletion{position: 1})
++		}, nil)
++		require.Equal(t, uint64(1), (<-request.done).position)
+@@ -41 +46 @@ func TestRetiredReplicationBatchCollectible(t *testing.T) {
+-	runtime.KeepAlive(owner)
++	runtime.KeepAlive(writer)
+diff --git a/pkg/replication/storage_adapter.go b/pkg/replication/storage_adapter.go
+index 5f2f812ba..fecbb8717 100644
+--- a/pkg/replication/storage_adapter.go
++++ b/pkg/replication/storage_adapter.go
+@@ -14,0 +15 @@ import (
++	hbdbreplication "github.com/orneryd/hbdb/replication"
+@@ -23,6 +23,0 @@ type StorageAdapter struct {
+-	// calls seals WAL producer/barrier ingress before the writer stop. Close waits
+-	// owned queue/I/O admissions, never foreign native application/listeners. The worker
+-	// never takes this lock, so admitted barriers can finish before sealing.
+-	calls  sync.RWMutex
+-	sealed bool
+-
+@@ -53,3 +48 @@ type StorageAdapter struct {
+-	walQueue   chan *walWriteRequest
+-	walBatch   []*walWriteRequest
+-	walBatchMu sync.Mutex
++	journalWriter *hbdbreplication.JournalWriter[*walWriteRequest]
+@@ -60,0 +54,2 @@ type StorageAdapter struct {
++const replicationWALQueueCapacity = 1000
++
+@@ -78,6 +72,0 @@ type walWriteRequest struct {
+-
+-	// barrier marks a sentinel request. flushWALBatch does not append a
+-	// barrier to the WAL but does signal done once the surrounding batch
+-	// completes. Used by FlushWAL to deterministically wait for every
+-	// previously-queued request to drain without sleeping.
+-	barrier bool
+@@ -126,0 +116,6 @@ func NewStorageAdapterWithWALKey(engine storage.Engine, walDir string, key []byt
++	// Preserve the existing bounded queue and flush policy.
++	writer, err := hbdbreplication.NewJournalWriter[*walWriteRequest](replicationWALQueueCapacity, 100, 10*time.Millisecond)
++	if err != nil {
++		return nil, err
++	}
++
+@@ -140,6 +135,5 @@ func NewStorageAdapterWithWALKey(engine storage.Engine, walDir string, key []byt
+-		engine:   engine,
+-		wal:      wal,
+-		walDir:   walDir,
+-		walKey:   append([]byte(nil), key...),
+-		walQueue: make(chan *walWriteRequest, 1000), // Buffered channel for async WAL writes
+-		walBatch: make([]*walWriteRequest, 0, 100),  // Pre-allocated batch buffer
++		engine:        engine,
++		wal:           wal,
++		walDir:        walDir,
++		walKey:        append([]byte(nil), key...),
++		journalWriter: writer,
+@@ -363,3 +357 @@ func (a *StorageAdapter) enqueueWAL(req *walWriteRequest) error {
+-	a.calls.RLock()
+-	defer a.calls.RUnlock()
+-	if a.sealed {
++	if err := a.journalWriter.Enqueue(req); err != nil {
+@@ -368 +359,0 @@ func (a *StorageAdapter) enqueueWAL(req *walWriteRequest) error {
+-	a.walQueue <- req
+@@ -395,26 +386 @@ func (a *StorageAdapter) walWriterLoop() {
+-	ticker := time.NewTicker(10 * time.Millisecond) // Batch interval
+-	defer ticker.Stop()
+-
+-	for {
+-		select {
+-		case <-a.work.Context().Done():
+-			// Ingress is sealed and all admitted calls have returned. Drain the
+-			// finite accepted queue through the same physical append owner.
+-			a.flushWALBatch(true)
+-			return
+-		case req := <-a.walQueue:
+-			// Add to batch
+-			a.walBatchMu.Lock()
+-			a.walBatch = append(a.walBatch, req)
+-			batchSize := len(a.walBatch)
+-			a.walBatchMu.Unlock()
+-
+-			// Flush if batch is large enough (100 items)
+-			if batchSize >= 100 {
+-				a.flushWALBatch(false)
+-			}
+-		case <-ticker.C:
+-			// Periodic flush
+-			a.flushWALBatch(false)
+-		}
+-	}
++	a.journalWriter.Run(a.work.Context().Done(), a.flushWALBatch, a.work.Err)
+@@ -423,25 +389,2 @@ func (a *StorageAdapter) walWriterLoop() {
+-// flushWALBatch writes all pending WAL entries.
+-// Uses individual appends but processes them in a batch to reduce lock contention.
+-func (a *StorageAdapter) flushWALBatch(drain bool) {
+-	a.walBatchMu.Lock()
+-	if drain {
+-	drainQueue:
+-		for {
+-			select {
+-			case req := <-a.walQueue:
+-				a.walBatch = append(a.walBatch, req)
+-			default:
+-				break drainQueue
+-			}
+-		}
+-	}
+-	if len(a.walBatch) == 0 {
+-		a.walBatchMu.Unlock()
+-		return
+-	}
+-	batch := a.walBatch
+-	// The batch belongs to this worker through replay and barrier delivery.
+-	defer clear(batch)
+-	a.walBatch = a.walBatch[:0] // Clear batch
+-	a.walBatchMu.Unlock()
+-
++// flushWALBatch appends one nonempty FIFO batch and completes its requests.
++func (a *StorageAdapter) flushWALBatch(batch []*walWriteRequest) {
+@@ -452,3 +394,0 @@ func (a *StorageAdapter) flushWALBatch(drain bool) {
+-		if req.barrier {
+-			continue
+-		}
+@@ -467,12 +406,0 @@ func (a *StorageAdapter) flushWALBatch(drain bool) {
+-	// Release any barrier waiters now that every real entry in the
+-	// batch has been appended and walPosition has been updated.
+-	for _, req := range batch {
+-		if !req.barrier {
+-			continue
+-		}
+-		if err := a.work.Err(); err != nil {
+-			req.complete(walCompletion{err: err})
+-		} else {
+-			req.complete(walCompletion{position: currentPos})
+-		}
+-	}
+@@ -495,3 +423,2 @@ func (a *StorageAdapter) FlushWAL() error {
+-	a.calls.RLock()
+-	defer a.calls.RUnlock()
+-	if a.sealed {
++	appendErr, syncErr := a.journalWriter.Flush(a.syncWAL)
++	if appendErr == hbdbreplication.ErrJournalClosed {
+@@ -500,20 +427,2 @@ func (a *StorageAdapter) FlushWAL() error {
+-
+-	// Build a sentinel write request. barrier=true tells flushWALBatch
+-	// to skip the WAL append for this entry but still complete after
+-	// the surrounding batch completes — so the writer goroutine drives
+-	// the synchronization without us touching its channels directly.
+-	barrier := &walWriteRequest{
+-		done:    make(chan walCompletion, 1),
+-		barrier: true,
+-	}
+-
+-	// The admission keeps the writer running until this barrier returns.
+-	// Ingress cannot be sealed and the worker cannot stop while calls.RLock is held.
+-	a.walQueue <- barrier
+-
+-	// Wait for the writer goroutine to flush the batch containing the
+-	// barrier. The outcome is signaled inside flushWALBatch after the WAL
+-	// append completes, so by the time we read it every prior request is
+-	// also persisted. FlushWAL keeps its existing unbounded barrier policy.
+-	if outcome := <-barrier.done; outcome.err != nil {
+-		return localizedError(localization.ReplicationStorageFlushWALFailed(outcome.err), outcome.err)
++	if appendErr != nil {
++		return localizedError(localization.ReplicationStorageFlushWALFailed(appendErr), appendErr)
+@@ -520,0 +430,2 @@ func (a *StorageAdapter) FlushWAL() error {
++	return syncErr
++}
+@@ -521,0 +433 @@ func (a *StorageAdapter) FlushWAL() error {
++func (a *StorageAdapter) syncWAL() error {
+@@ -537,3 +449,3 @@ func (a *StorageAdapter) Close() error {
+-	a.calls.Lock()
+-	a.sealed = true
+-	a.calls.Unlock()
++	if a.journalWriter != nil {
++		a.journalWriter.CloseAdmission()
++	}
+diff --git a/pkg/replication/storage_adapter_admission_test.go b/pkg/replication/storage_adapter_admission_test.go
+index ce2e4a291..efcb696f7 100644
+--- a/pkg/replication/storage_adapter_admission_test.go
++++ b/pkg/replication/storage_adapter_admission_test.go
+@@ -59,0 +60,3 @@ func TestStorageAdapterCloseJoinsOwnedBarrierIO(t *testing.T) {
++	require.Eventually(t, func() bool {
++		return a.journalWriter.Queued() == 0 && a.journalWriter.Pending() == 0
++	}, 5*time.Second, time.Millisecond, "the worker must be blocked in physical append")
+@@ -62,6 +65,2 @@ func TestStorageAdapterCloseJoinsOwnedBarrierIO(t *testing.T) {
+-		if a.calls.TryLock() {
+-			a.calls.Unlock()
+-			return false
+-		}
+-		return true
+-	}, 5*time.Second, time.Millisecond, "barrier must hold its actual admission while physical I/O is blocked")
++		return a.journalWriter.Queued() == 1
++	}, 5*time.Second, time.Millisecond, "the admitted barrier must wait behind the blocked append")
+diff --git a/pkg/replication/storage_adapter_close_backlog_test.go b/pkg/replication/storage_adapter_close_backlog_test.go
+index f6b4168ee..ac4bfb3f4 100644
+--- a/pkg/replication/storage_adapter_close_backlog_test.go
++++ b/pkg/replication/storage_adapter_close_backlog_test.go
+@@ -32,3 +32 @@ func TestStorageAdapterClosePersistsAlreadyAcceptedQueue(t *testing.T) {
+-		a.walBatchMu.Lock()
+-		defer a.walBatchMu.Unlock()
+-		return len(a.walBatch) == 0 && len(a.walQueue) > 0
++		return a.journalWriter.Pending() == 0 && a.journalWriter.Queued() > 0
+@@ -36 +34 @@ func TestStorageAdapterClosePersistsAlreadyAcceptedQueue(t *testing.T) {
+-	pendingAtStop := len(a.walQueue)
++	pendingAtStop := a.journalWriter.Queued()
+@@ -63 +61 @@ func TestStorageAdapterClosePersistsAlreadyAcceptedQueue(t *testing.T) {
+-	require.Empty(t, a.walQueue, "graceful Close must consume already-accepted replication records")
++	require.Zero(t, a.journalWriter.Queued(), "graceful Close must consume already-accepted replication records")
+diff --git a/pkg/replication/storage_adapter_leader_order_test.go b/pkg/replication/storage_adapter_leader_order_test.go
+index 99f544b62..64626a372 100644
+--- a/pkg/replication/storage_adapter_leader_order_test.go
++++ b/pkg/replication/storage_adapter_leader_order_test.go
+@@ -29,3 +29 @@ func TestStorageAdapterLeaderBackpressureReplaysExactNativeState(t *testing.T) {
+-		a.walBatchMu.Lock()
+-		defer a.walBatchMu.Unlock()
+-		return len(a.walQueue) == 0 && len(a.walBatch) == 0
++		return a.journalWriter.Queued() == 0 && a.journalWriter.Pending() == 0
+@@ -36 +34 @@ func TestStorageAdapterLeaderBackpressureReplaysExactNativeState(t *testing.T) {
+-	require.Equal(t, 1000, len(a.walQueue))
++	require.Equal(t, 1000, a.journalWriter.Queued())
+diff --git a/pkg/replication/storage_adapter_publication_order_test.go b/pkg/replication/storage_adapter_publication_order_test.go
+index 9e4c91474..0746bda96 100644
+--- a/pkg/replication/storage_adapter_publication_order_test.go
++++ b/pkg/replication/storage_adapter_publication_order_test.go
+@@ -27 +27 @@ func TestStorageAdapterOverflowKeepsPublishedPositionsOrdered(t *testing.T) {
+-	free := cap(a.walQueue) - len(a.walQueue)
++	free := replicationWALQueueCapacity - a.journalWriter.Queued()
+@@ -31 +31 @@ func TestStorageAdapterOverflowKeepsPublishedPositionsOrdered(t *testing.T) {
+-	require.Equal(t, cap(a.walQueue), len(a.walQueue))
++	require.Equal(t, replicationWALQueueCapacity, a.journalWriter.Queued())
+diff --git a/pkg/storage/accepted_diskfull_recovery_additional_test.go b/pkg/storage/accepted_diskfull_recovery_additional_test.go
+index c0d49b94f..844304576 100644
+--- a/pkg/storage/accepted_diskfull_recovery_additional_test.go
++++ b/pkg/storage/accepted_diskfull_recovery_additional_test.go
+@@ -77 +77 @@ func TestAcceptedEntityCommitDiskFullRecoveryPreservesAcknowledgedRecordAndTrunc
+-	target := &acceptedPartialDiskTarget{file: wal.file}
++	target := &acceptedPartialDiskTarget{file: wal.physical.Handle()}
+@@ -240 +240 @@ func TestAcceptedEntityCommitRecoverySerializesWithRestoreAndSnapshotAdmission(t
+-	target := &acceptedDiskFullTarget{file: wal.file, recordBeforeFailure: true}
++	target := &acceptedDiskFullTarget{file: wal.physical.Handle(), recordBeforeFailure: true}
+diff --git a/pkg/storage/accepted_diskfull_recovery_test.go b/pkg/storage/accepted_diskfull_recovery_test.go
+index b6199eca0..baec9c6b4 100644
+--- a/pkg/storage/accepted_diskfull_recovery_test.go
++++ b/pkg/storage/accepted_diskfull_recovery_test.go
+@@ -63 +63 @@ func TestAcceptedEntityCommitDiskFullRecoveryWithoutRestart(t *testing.T) {
+-			target := &acceptedDiskFullTarget{file: wal.file, recordBeforeFailure: scenario == "journaled-record"}
++			target := &acceptedDiskFullTarget{file: wal.physical.Handle(), recordBeforeFailure: scenario == "journaled-record"}
+diff --git a/pkg/storage/accepted_diskfull_sync_recovery_test.go b/pkg/storage/accepted_diskfull_sync_recovery_test.go
+index cdd019eed..1fe33f104 100644
+--- a/pkg/storage/accepted_diskfull_sync_recovery_test.go
++++ b/pkg/storage/accepted_diskfull_sync_recovery_test.go
+@@ -32 +32 @@ func TestAcceptedDiskFullRecoveryKeepsReceiptPendingUntilSyncWorks(t *testing.T)
+-			target := &acceptedDiskFullTarget{file: wal.file, recordBeforeFailure: recorded}
++			target := &acceptedDiskFullTarget{file: wal.physical.Handle(), recordBeforeFailure: recorded}
+@@ -49 +49 @@ func TestAcceptedDiskFullRecoveryKeepsReceiptPendingUntilSyncWorks(t *testing.T)
+-			original := wal.file
++			original := wal.physical.Handle()
+@@ -51 +51,3 @@ func TestAcceptedDiskFullRecoveryKeepsReceiptPendingUntilSyncWorks(t *testing.T)
+-			wal.file = failedSync
++			wal.installFileLocked(failedSync)
++			wal.setWriterLocked(target)
++			wal.physical.MarkPoisoned()
+@@ -53 +55 @@ func TestAcceptedDiskFullRecoveryKeepsReceiptPendingUntilSyncWorks(t *testing.T)
+-			t.Cleanup(func() { wal.mu.Lock(); wal.file = original; wal.mu.Unlock() })
++			t.Cleanup(func() { wal.mu.Lock(); wal.installFileLocked(original); wal.setWriterLocked(target); wal.mu.Unlock() })
+@@ -63 +65,3 @@ func TestAcceptedDiskFullRecoveryKeepsReceiptPendingUntilSyncWorks(t *testing.T)
+-			wal.file = original
++			wal.installFileLocked(original)
++			wal.setWriterLocked(target)
++			wal.physical.MarkPoisoned()
+diff --git a/pkg/storage/accepted_entity_application_test.go b/pkg/storage/accepted_entity_application_test.go
+index 83fc90538..1ffdd6c3a 100644
+--- a/pkg/storage/accepted_entity_application_test.go
++++ b/pkg/storage/accepted_entity_application_test.go
+@@ -157 +157 @@ func TestAcceptedApplicationPendingRecoverySettlesOnce(t *testing.T) {
+-				wal.writer.Reset(&acceptedRecordedWriteError{file: wal.file, failure: failure})
++				wal.physical.Writer().Reset(&acceptedRecordedWriteError{file: wal.physical.Handle(), failure: failure})
+@@ -216 +216 @@ func TestAcceptedApplicationPendingRecoverySettlesOnce(t *testing.T) {
+-					wal.writer.Reset(wal.file)
++					wal.physical.Writer().Reset(wal.physical.Handle())
+diff --git a/pkg/storage/buffered_record_flush_test.go b/pkg/storage/buffered_record_flush_test.go
+index 6cb58694c..e7ad216cf 100644
+--- a/pkg/storage/buffered_record_flush_test.go
++++ b/pkg/storage/buffered_record_flush_test.go
+@@ -45 +45 @@ func TestWriteBehindAcknowledgesFromWALWorkerAfterFlush(t *testing.T) {
+-			wal.writer.Reset(walFlushProbe(func(data []byte) (int, error) {
++			wal.physical.Writer().Reset(walFlushProbe(func(data []byte) (int, error) {
+@@ -48 +48 @@ func TestWriteBehindAcknowledgesFromWALWorkerAfterFlush(t *testing.T) {
+-				return wal.file.Write(data)
++				return wal.physical.Handle().Write(data)
+@@ -50,2 +50,2 @@ func TestWriteBehindAcknowledgesFromWALWorkerAfterFlush(t *testing.T) {
+-			wal.syncMu.Lock()
+-			defer wal.syncMu.Unlock()
++			releaseSync := holdPhysicalSync(t, wal)
++			defer releaseSync()
+@@ -93 +93 @@ func TestWriteBehindWALWorkerDrainsBoundAppendOnClose(t *testing.T) {
+-	wal.syncMu.Lock()
++	releaseSync := holdPhysicalSync(t, wal)
+@@ -97 +97 @@ func TestWriteBehindWALWorkerDrainsBoundAppendOnClose(t *testing.T) {
+-			wal.syncMu.Unlock()
++			releaseSync()
+@@ -121 +121 @@ func TestWriteBehindWALWorkerDrainsBoundAppendOnClose(t *testing.T) {
+-	wal.syncMu.Unlock()
++	releaseSync()
+@@ -176 +176 @@ func killProcess(t *testing.T, b *BadgerEngine) {
+-	w.writer.Reset(w.file)
++	w.physical.Writer().Reset(w.physical.Handle())
+@@ -267 +267 @@ func TestBufferedCommitWithoutItsRecordLeavesNoJournalBytesInTheProcess(t *testi
+-				inProcess := w.writer.Buffered()
++				inProcess := w.physical.Writer().Buffered()
+@@ -310,2 +310,2 @@ func TestBufferedCommitWithoutItsRecordFailsWhenAShortJournalWriteFails(t *testi
+-	require.NoError(t, w.writer.Flush())
+-	w.writer.Reset(failingTailWriter{Writer: w.file, err: injected})
++	require.NoError(t, w.physical.Writer().Flush())
++	w.physical.Writer().Reset(failingTailWriter{Writer: w.physical.Handle(), err: injected})
+@@ -321 +321 @@ func TestBufferedCommitWithoutItsRecordFailsWhenAShortJournalWriteFails(t *testi
+-	w.writer.Reset(w.file)
++	w.physical.Writer().Reset(w.physical.Handle())
+diff --git a/pkg/storage/change_capture_decision_test.go b/pkg/storage/change_capture_decision_test.go
+index d6388d866..ecc8eac32 100644
+--- a/pkg/storage/change_capture_decision_test.go
++++ b/pkg/storage/change_capture_decision_test.go
+@@ -108,2 +108,2 @@ func TestChangeCaptureDecisionHoldsFromAdmissionToApplication(t *testing.T) {
+-			require.NoError(t, w.writer.Flush())
+-			w.writer.Reset(&captureSwitchWriter{Writer: w.file, change: func() { b.SetChangeCapture("test", ChangeCaptureFull) }})
++			require.NoError(t, w.physical.Flush())
++			w.physical.Writer().Reset(&captureSwitchWriter{Writer: w.physical.Handle(), change: func() { b.SetChangeCapture("test", ChangeCaptureFull) }})
+diff --git a/pkg/storage/rebuild_replaced_vectors_test.go b/pkg/storage/rebuild_replaced_vectors_test.go
+index dff8d11a5..d2ed7a66e 100644
+--- a/pkg/storage/rebuild_replaced_vectors_test.go
++++ b/pkg/storage/rebuild_replaced_vectors_test.go
+@@ -4 +3,0 @@ import (
+-	"bufio"
+@@ -408,3 +407,3 @@ func TestJournaledEmbeddingClearStopsAtAJournalWriteError(t *testing.T) {
+-	require.NoError(t, lab.wal.writer.Flush())
+-	working := lab.wal.writer
+-	lab.wal.writer = bufio.NewWriter(&rrvFullDisk{w: lab.wal.file, allowed: 1})
++	require.NoError(t, lab.wal.physical.Writer().Flush())
++	working := lab.wal.physical.Target()
++	lab.wal.setWriterLocked(&rrvFullDisk{w: lab.wal.physical.Handle(), allowed: 1})
+@@ -414 +413 @@ func TestJournaledEmbeddingClearStopsAtAJournalWriteError(t *testing.T) {
+-		lab.wal.writer = working
++		lab.wal.setWriterLocked(working)
+diff --git a/pkg/storage/wal.go b/pkg/storage/wal.go
+index 75ee8ec5a..ebc886116 100644
+--- a/pkg/storage/wal.go
++++ b/pkg/storage/wal.go
+@@ -44 +43,0 @@ import (
+-	"sync"
+@@ -47,0 +47 @@ import (
++	"github.com/orneryd/hbdb/replication/walfile"
+@@ -436,21 +436,9 @@ type WAL struct {
+-	// syncMu serializes fsync syscalls without blocking Append. w.mu
+-	// only guards Go-side state (bufio writer, encoder, segment
+-	// bookkeeping) — the kernel-level fsync on w.file is independent
+-	// once the bufio buffer has been drained. Holding w.mu across
+-	// fsync was the top source of mutex contention during bulk seed
+-	// workloads (see perf investigation notes), because batchSyncLoop
+-	// ticks every 100ms and fsync can take tens of ms, blocking every
+-	// Append waiting on w.mu for that duration.
+-	syncMu sync.Mutex
+-	config *WALConfig
+-	file   *os.File
+-	writer *bufio.Writer
+-	// writerTarget is the buffer's underlying destination. The active file is
+-	// the normal target; recovery resets a sticky bufio writer over the same
+-	// target so a failed device remains the one the next attempt observes.
+-	writerTarget   io.Writer
+-	writerPoisoned bool // guarded by mu; the writer holds a sticky write error
+-	encoder        *valueconvert.JSONEncoder
+-	sequence       atomic.Uint64
+-	entries        atomic.Int64
+-	bytes          atomic.Int64
++	// physical owns the append handle, buffer and sync serialization. mu
++	// orders encoded frames and handle changes. Sync can release mu once
++	// the buffer is drained and the handle is captured.
++	physical walfile.Active
++	config   *WALConfig
++	encoder  *valueconvert.JSONEncoder
++	sequence atomic.Uint64
++	entries  atomic.Int64
++	bytes    atomic.Int64
+@@ -617 +605 @@ func NewWAL(dir string, cfg *WALConfig) (*WAL, error) {
+-	file, err := os.OpenFile(walPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
++	file, err := walfile.OpenAppend(walPath)
+@@ -629,4 +617 @@ func NewWAL(dir string, cfg *WALConfig) (*WAL, error) {
+-		config:       cfg,
+-		file:         file,
+-		writer:       bufio.NewWriterSize(file, 64*1024), // 64KB buffer
+-		writerTarget: file,
++		config: cfg,
+@@ -645 +630 @@ func NewWAL(dir string, cfg *WALConfig) (*WAL, error) {
+-	w.encoder = valueconvert.PropertyJSON.NewEncoder(w.writer)
++	w.installFileLocked(file)
+@@ -1032 +1017 @@ func (w *WAL) ackAppendBatches() {
+-			file := w.file
++			file := w.physical.Handle()
+@@ -1043,2 +1028 @@ func (w *WAL) flushWriterLocked() error {
+-	if err := w.writer.Flush(); err != nil {
+-		w.writerPoisoned = true
++	if err := w.physical.Flush(); err != nil {
+@@ -1209 +1193 @@ func (w *WAL) Sync() error {
+-	file := w.file
++	file := w.physical.Handle()
+@@ -1226,3 +1210 @@ func (w *WAL) syncFlushedFile(file *os.File, enrolled bool) error {
+-	w.syncMu.Lock()
+-	err := file.Sync()
+-	w.syncMu.Unlock()
++	err := w.physical.Sync(file)
+@@ -1235 +1217 @@ func (w *WAL) syncFlushedFile(file *os.File, enrolled bool) error {
+-			retired = file != w.file && (enrolled || !w.work.Closing())
++			retired = file != w.physical.Handle() && (enrolled || !w.work.Closing())
+@@ -1261,3 +1243 @@ func (w *WAL) syncLocked() error {
+-		w.syncMu.Lock()
+-		err := w.file.Sync()
+-		w.syncMu.Unlock()
++		err := w.physical.Sync(w.physical.Handle())
+@@ -1331 +1311 @@ func (w *WAL) appendRecordLocked(entry *WALEntry, record walRecordFrames) error
+-	alignedRecordLen, err := record.write(w.writer, w.cipher)
++	alignedRecordLen, err := record.write(w.physical.Writer(), w.cipher)
+@@ -1333 +1313 @@ func (w *WAL) appendRecordLocked(entry *WALEntry, record walRecordFrames) error
+-		w.writerPoisoned = true
++		w.physical.MarkPoisoned()
+@@ -1373 +1353 @@ func (w *WAL) rotateSegmentLocked(lastSeq uint64) error {
+-	if err := w.file.Close(); err != nil {
++	if err := w.physical.Close(); err != nil {
+@@ -1424 +1404 @@ func (w *WAL) rotateSegmentLocked(lastSeq uint64) error {
+-	file, err := os.OpenFile(activePath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
++	file, err := walfile.OpenAppend(activePath)
+@@ -1433,2 +1413 @@ func (w *WAL) rotateSegmentLocked(lastSeq uint64) error {
+-	w.file = file
+-	w.setWriterLocked(file)
++	w.installFileLocked(file)
+@@ -1479 +1458 @@ func (w *WAL) closeFile() error {
+-	closeErr := w.file.Close()
++	closeErr := w.physical.Close()
+@@ -2051 +2030 @@ func (w *WAL) ManageSnapshot(ctx context.Context, snapshotSeq uint64, mode WALSn
+-	if scan.cipher != nil && !w.retainsSegments() && w.writer.Buffered() == 0 {
++	if scan.cipher != nil && !w.retainsSegments() && w.physical.Writer().Buffered() == 0 {
+@@ -2100,2 +2079 @@ func (w *WAL) ManageSnapshot(ctx context.Context, snapshotSeq uint64, mode WALSn
+-	var tmpFile *os.File
+-	var tmpPath string
++	var replacement *walfile.Replacement
+@@ -2103,5 +2081,2 @@ func (w *WAL) ManageSnapshot(ctx context.Context, snapshotSeq uint64, mode WALSn
+-		if tmpFile != nil {
+-			_ = tmpFile.Close()
+-		}
+-		if tmpPath != "" {
+-			_ = os.Remove(tmpPath)
++		if replacement != nil {
++			replacement.Discard()
+@@ -2110 +2084,0 @@ func (w *WAL) ManageSnapshot(ctx context.Context, snapshotSeq uint64, mode WALSn
+-	var tmpWriter *bufio.Writer
+@@ -2144 +2118 @@ func (w *WAL) ManageSnapshot(ctx context.Context, snapshotSeq uint64, mode WALSn
+-		tmpFile, err = os.CreateTemp(w.config.Dir, ".wal-truncate-*")
++		replacement, err = walfile.CreateReplacement(w.config.Dir)
+@@ -2146 +2120 @@ func (w *WAL) ManageSnapshot(ctx context.Context, snapshotSeq uint64, mode WALSn
+-			return fmt.Errorf("wal: failed to create temp WAL: %w", err)
++			return err
+@@ -2148,2 +2122 @@ func (w *WAL) ManageSnapshot(ctx context.Context, snapshotSeq uint64, mode WALSn
+-		tmpPath = tmpFile.Name()
+-		tmpWriter = bufio.NewWriterSize(tmpFile, 64*1024)
++		tmpWriter := replacement.Writer()
+@@ -2209,10 +2182,2 @@ func (w *WAL) ManageSnapshot(ctx context.Context, snapshotSeq uint64, mode WALSn
+-	if err := tmpWriter.Flush(); err != nil {
+-		return fmt.Errorf("wal: failed to flush temp WAL: %w", err)
+-	}
+-	if err := tmpFile.Sync(); err != nil {
+-		return fmt.Errorf("wal: failed to sync temp WAL: %w", err)
+-	}
+-	err = tmpFile.Close()
+-	tmpFile = nil
+-	if err != nil {
+-		return fmt.Errorf("wal: failed to close temp WAL: %w", err)
++	if err := replacement.Seal(); err != nil {
++		return err
+@@ -2220 +2185 @@ func (w *WAL) ManageSnapshot(ctx context.Context, snapshotSeq uint64, mode WALSn
+-	if err := w.file.Close(); err != nil {
++	if err := w.physical.Close(); err != nil {
+@@ -2225,5 +2190 @@ func (w *WAL) ManageSnapshot(ctx context.Context, snapshotSeq uint64, mode WALSn
+-	replace := os.Rename
+-	if w.truncateReplace != nil {
+-		replace = w.truncateReplace
+-	}
+-	if err := replace(tmpPath, walPath); err != nil {
++	if err := replacement.Publish(walPath, w.truncateReplace); err != nil {
+@@ -2237 +2197,0 @@ func (w *WAL) ManageSnapshot(ctx context.Context, snapshotSeq uint64, mode WALSn
+-	tmpPath = "" // The replacement now owns the active name.
+@@ -2496 +2456 @@ func (w *WAL) reopenWAL() error {
+-	file, err := os.OpenFile(walPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
++	file, err := walfile.OpenAppend(walPath)
+@@ -2502,2 +2462 @@ func (w *WAL) reopenWAL() error {
+-	w.file = file
+-	w.setWriterLocked(file)
++	w.installFileLocked(file)
+diff --git a/pkg/storage/wal_embedding_sidecar_test.go b/pkg/storage/wal_embedding_sidecar_test.go
+index 8ae26c17b..34bd65f1f 100644
+--- a/pkg/storage/wal_embedding_sidecar_test.go
++++ b/pkg/storage/wal_embedding_sidecar_test.go
+@@ -75 +75 @@ func TestSidecarAcknowledgementAnchorsBeforeFirstPropertyEdit(t *testing.T) {
+-	before, err := os.Stat(wal.file.Name())
++	before, err := os.Stat(wal.physical.Handle().Name())
+@@ -83 +83 @@ func TestSidecarAcknowledgementAnchorsBeforeFirstPropertyEdit(t *testing.T) {
+-	after, err := os.Stat(wal.file.Name())
++	after, err := os.Stat(wal.physical.Handle().Name())
+diff --git a/pkg/storage/wal_frame_tail_test.go b/pkg/storage/wal_frame_tail_test.go
+index 7508f946d..b2bcee9f8 100644
+--- a/pkg/storage/wal_frame_tail_test.go
++++ b/pkg/storage/wal_frame_tail_test.go
+@@ -4 +3,0 @@ import (
+-	"bufio"
+@@ -129 +128 @@ func checkSpannedWALPrivateEnvelopeSecondWriteFailure(t *testing.T, key []byte)
+-	w.writer.Reset(io.MultiWriter(budget, w.file))
++	w.physical.Writer().Reset(io.MultiWriter(budget, w.physical.Handle()))
+@@ -133 +132 @@ func checkSpannedWALPrivateEnvelopeSecondWriteFailure(t *testing.T, key []byte)
+-	w.writer.Reset(w.file)
++	w.physical.Writer().Reset(w.physical.Handle())
+@@ -253,2 +252,2 @@ func checkSingleWALFrameRetainsReplayOnRefusalAndWriteFailure(t *testing.T, key
+-				writer := w.writer
+-				w.writer = bufio.NewWriter(&testfixture.ErrorWriter{Err: failure})
++				target := w.physical.Target()
++				w.setWriterLocked(&testfixture.ErrorWriter{Err: failure})
+@@ -258 +257 @@ func checkSingleWALFrameRetainsReplayOnRefusalAndWriteFailure(t *testing.T, key
+-					w.writer = writer
++					w.setWriterLocked(target)
+@@ -301 +300 @@ func TestPortableWALFramesShareEncodedEnvelope(t *testing.T) {
+-		w.writer.Reset(walFlushProbe(func(frame []byte) (int, error) {
++		w.physical.Writer().Reset(walFlushProbe(func(frame []byte) (int, error) {
+@@ -304 +303 @@ func TestPortableWALFramesShareEncodedEnvelope(t *testing.T) {
+-			return w.file.Write(frame)
++			return w.physical.Handle().Write(frame)
+diff --git a/pkg/storage/wal_lifetime_r4_test.go b/pkg/storage/wal_lifetime_r4_test.go
+index d70382ef2..7233445fb 100644
+--- a/pkg/storage/wal_lifetime_r4_test.go
++++ b/pkg/storage/wal_lifetime_r4_test.go
+@@ -25 +25 @@ func TestWALR4CloseRetainsSiblingOutcomes(t *testing.T) {
+-	require.NoError(t, wal.file.Close())
++	require.NoError(t, wal.physical.Handle().Close())
+diff --git a/pkg/storage/wal_property_epoch.go b/pkg/storage/wal_property_epoch.go
+index a846d4dda..9ddabf47b 100644
+--- a/pkg/storage/wal_property_epoch.go
++++ b/pkg/storage/wal_property_epoch.go
+@@ -245 +245 @@ func (w *WAL) writePropertyEpochLocked(epoch *WALPropertyEpoch) error {
+-	n, err := w.writePropertyEpochFrameLocked(w.writer, epoch, w.sequence.Load())
++	n, err := w.writePropertyEpochFrameLocked(w.physical.Writer(), epoch, w.sequence.Load())
+@@ -247 +247 @@ func (w *WAL) writePropertyEpochLocked(epoch *WALPropertyEpoch) error {
+-		w.writerPoisoned = true
++		w.physical.MarkPoisoned()
+@@ -301,4 +301 @@ func (w *WAL) bindPropertyDictionary(dictionary *propertyKeyDictionary) {
+-	w.propertyEpochError = w.writer.Flush()
+-	if w.propertyEpochError != nil {
+-		w.writerPoisoned = true
+-	}
++	w.propertyEpochError = w.physical.Flush()
+@@ -357 +354 @@ func (w *WAL) prepareEpochFormatLocked() error {
+-	if w.propertyEpochFormatChecked || w.file == nil {
++	if w.propertyEpochFormatChecked || w.physical.Handle() == nil {
+diff --git a/pkg/storage/wal_property_epoch_close.go b/pkg/storage/wal_property_epoch_close.go
+index 994f59ff6..90c7701eb 100644
+--- a/pkg/storage/wal_property_epoch_close.go
++++ b/pkg/storage/wal_property_epoch_close.go
+@@ -293 +293 @@ func (w *WAL) applyPropertyEpochSealLocked(plans []walPropertyEpochSealPlan) err
+-		if err := w.file.Close(); err != nil {
++		if err := w.physical.Close(); err != nil {
+diff --git a/pkg/storage/wal_property_epoch_io_test.go b/pkg/storage/wal_property_epoch_io_test.go
+index 8966709bc..617e7ceb3 100644
+--- a/pkg/storage/wal_property_epoch_io_test.go
++++ b/pkg/storage/wal_property_epoch_io_test.go
+@@ -4 +3,0 @@ import (
+-	"bufio"
+@@ -96,2 +95,2 @@ func TestWALPropertyEpochHeaderlessLegacyBoundary(t *testing.T) {
+-			require.NoError(t, wal.file.Close())
+-			wal.file, err = os.Open(path)
++			require.NoError(t, wal.physical.Handle().Close())
++			file, err := os.Open(path)
+@@ -99 +98 @@ func TestWALPropertyEpochHeaderlessLegacyBoundary(t *testing.T) {
+-			wal.writer = bufio.NewWriter(wal.file)
++			wal.installFileLocked(file)
+@@ -157 +156 @@ func TestWALPropertyEpochSealingFailureKeepsControls(t *testing.T) {
+-				require.NoError(t, wal.file.Close())
++				require.NoError(t, wal.physical.Handle().Close())
+@@ -187 +186 @@ func TestWALPropertyEpochFailedSyncCannotPublishCleanProof(t *testing.T) {
+-	require.NoError(t, wal.file.Close())
++	require.NoError(t, wal.physical.Handle().Close())
+diff --git a/pkg/storage/wal_property_epoch_validation_test.go b/pkg/storage/wal_property_epoch_validation_test.go
+index 68f0624b5..0a96af249 100644
+--- a/pkg/storage/wal_property_epoch_validation_test.go
++++ b/pkg/storage/wal_property_epoch_validation_test.go
+@@ -247,2 +247,3 @@ func TestWALPropertyEpochCannotAcknowledgeUnboundOrFailedHeader(t *testing.T) {
+-	writer := wal.writer
+-	wal.writer = bufio.NewWriterSize(epochFailWriter{}, 1)
++	writer := wal.physical.Writer()
++	previousWriter := *writer
++	*writer = *bufio.NewWriterSize(epochFailWriter{}, 1)
+@@ -250 +251 @@ func TestWALPropertyEpochCannotAcknowledgeUnboundOrFailedHeader(t *testing.T) {
+-	wal.writer = writer
++	*writer = previousWriter
+@@ -279 +280 @@ func TestWALPropertyEpochCannotAcknowledgeUnboundOrFailedHeader(t *testing.T) {
+-	require.NoError(t, failedWAL.file.Close())
++	require.NoError(t, failedWAL.physical.Handle().Close())
+diff --git a/pkg/storage/wal_sidecar_publication_contract_test.go b/pkg/storage/wal_sidecar_publication_contract_test.go
+index 68f887833..d6284a0d5 100644
+--- a/pkg/storage/wal_sidecar_publication_contract_test.go
++++ b/pkg/storage/wal_sidecar_publication_contract_test.go
+@@ -75 +75 @@ func walClientEntries(t *testing.T, wal *WAL) []WALEntry {
+-	entries, err := ReadWALEntries(t.Context(), wal.file.Name(), nil)
++	entries, err := ReadWALEntries(t.Context(), wal.physical.Handle().Name(), nil)
+diff --git a/pkg/storage/wal_snapshot_tail_test.go b/pkg/storage/wal_snapshot_tail_test.go
+index 5e5334f26..c7249906e 100644
+--- a/pkg/storage/wal_snapshot_tail_test.go
++++ b/pkg/storage/wal_snapshot_tail_test.go
+@@ -62 +62 @@ func TestSnapshotTailFailurePreservesJournal(t *testing.T) {
+-	require.NoError(t, w.file.Sync())
++	require.NoError(t, w.physical.Handle().Sync())
+diff --git a/pkg/storage/wal_sync_dir.go b/pkg/storage/wal_sync_dir.go
+new file mode 100644
+index 000000000..265e336c0
+--- /dev/null
++++ b/pkg/storage/wal_sync_dir.go
+@@ -0,0 +1,7 @@
++package storage
++
++import "github.com/orneryd/hbdb/replication/walfile"
++
++func syncDir(dir string) error {
++	return walfile.SyncDir(dir)
++}
+diff --git a/pkg/storage/wal_sync_rotation_test.go b/pkg/storage/wal_sync_rotation_test.go
+index 59ec368e5..3bbfb9b45 100644
+--- a/pkg/storage/wal_sync_rotation_test.go
++++ b/pkg/storage/wal_sync_rotation_test.go
+@@ -144 +144 @@ func TestWALImmediateAsyncDrainsAppendsThroughRotationOnClose(t *testing.T) {
+-	wal.syncMu.Lock()
++	releaseSync := holdPhysicalSync(t, wal)
+@@ -148 +148 @@ func TestWALImmediateAsyncDrainsAppendsThroughRotationOnClose(t *testing.T) {
+-			wal.syncMu.Unlock()
++			releaseSync()
+@@ -176 +176 @@ func TestWALImmediateAsyncDrainsAppendsThroughRotationOnClose(t *testing.T) {
+-	wal.syncMu.Unlock()
++	releaseSync()
+@@ -199 +199 @@ func TestWALImmediateAsyncReportsSyncFailure(t *testing.T) {
+-	wal.syncMu.Lock()
++	releaseSync := holdPhysicalSync(t, wal)
+@@ -203 +203 @@ func TestWALImmediateAsyncReportsSyncFailure(t *testing.T) {
+-			wal.syncMu.Unlock()
++			releaseSync()
+@@ -215,2 +215,2 @@ func TestWALImmediateAsyncReportsSyncFailure(t *testing.T) {
+-	require.NoError(t, wal.file.Close())
+-	wal.syncMu.Unlock()
++	require.NoError(t, wal.physical.Handle().Close())
++	releaseSync()
+@@ -230 +230 @@ func TestWALSyncPreservesCurrentHandleFailure(t *testing.T) {
+-	require.NoError(t, wal.file.Close())
++	require.NoError(t, wal.physical.Handle().Close())
+@@ -232,0 +233,24 @@ func TestWALSyncPreservesCurrentHandleFailure(t *testing.T) {
++
++// Hold the HBDB sync gate without coupling these tests to its mutex.
++func holdPhysicalSync(t *testing.T, wal *WAL) func() {
++	t.Helper()
++	entered := make(chan struct{})
++	release := make(chan struct{})
++	done := make(chan struct{})
++	go func() {
++		defer close(done)
++		_ = wal.physical.SerializeSync(func() error {
++			close(entered)
++			<-release
++			return nil
++		})
++	}()
++	stop := sync.OnceFunc(func() { close(release); <-done })
++	t.Cleanup(stop)
++	select {
++	case <-entered:
++	case <-time.After(5 * time.Second):
++		t.Fatal("WAL sync gate did not reach the test barrier")
++	}
++	return stop
++}
+diff --git a/pkg/storage/wal_sync_unix.go b/pkg/storage/wal_sync_unix.go
+deleted file mode 100644
+index 9eed5c13e..000000000
+--- a/pkg/storage/wal_sync_unix.go
++++ /dev/null
+@@ -1,33 +0,0 @@
+-//go:build !windows
+-// +build !windows
+-
+-package storage
+-
+-import (
+-	"fmt"
+-	"os"
+-)
+-
+-// syncDir fsyncs a directory to ensure metadata changes (file creation, rename) are durable.
+-//
+-// This is critical for crash recovery on Unix systems - without it, file operations
+-// may not survive a crash even if the files themselves were fsync'd.
+-//
+-// Why this matters:
+-// - Creating a file: The directory entry must be synced to disk
+-// - Renaming a file: Both old and new directory entries must be synced
+-// - Without dir sync: Crash could lose the directory entry (file becomes orphaned)
+-//
+-// This is a Unix requirement. Windows handles this differently (see wal_sync_windows.go).
+-func syncDir(dir string) error {
+-	d, err := os.Open(dir)
+-	if err != nil {
+-		return fmt.Errorf("wal: failed to open directory for sync: %w", err)
+-	}
+-	defer d.Close()
+-
+-	if err := d.Sync(); err != nil {
+-		return fmt.Errorf("wal: failed to sync directory: %w", err)
+-	}
+-	return nil
+-}
+diff --git a/pkg/storage/wal_sync_windows.go b/pkg/storage/wal_sync_windows.go
+deleted file mode 100644
+index a99ccef86..000000000
+--- a/pkg/storage/wal_sync_windows.go
++++ /dev/null
+@@ -1,42 +0,0 @@
+-//go:build windows
+-// +build windows
+-
+-package storage
+-
+-import (
+-	"fmt"
+-	"os"
+-)
+-
+-// syncDir is a no-op on Windows because directory fsync is not supported.
+-//
+-// On Windows, the file system guarantees that file metadata (creation, rename)
+-// is durable without explicit directory sync. This is different from Unix
+-// where directory fsync is required for metadata durability.
+-//
+-// Background:
+-// - Windows NTFS/ReFS automatically flush directory metadata
+-// - os.Open() on directories + Sync() fails with "Access is denied"
+-// - FlushFileBuffers() Windows API only works on file handles, not directories
+-//
+-// This means:
+-// - File creation via os.OpenFile(..., O_CREATE) is immediately durable
+-// - File renames via os.Rename() are immediately durable
+-// - No explicit sync needed (unlike Unix where dir fsync prevents data loss)
+-//
+-// Safety: This is safe because:
+-// 1. NTFS/ReFS are journaling filesystems (metadata changes are atomic)
+-// 2. File-level fsync (file.Sync()) still works and ensures file content durability
+-// 3. WAL files themselves are fsync'd after writes (syncMode setting)
+-//
+-// See: https://docs.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-flushfilebuffers
+-func syncDir(dir string) error {
+-	// Verify directory exists (fail fast if path is wrong)
+-	if _, err := os.Stat(dir); err != nil {
+-		return fmt.Errorf("wal: directory does not exist: %w", err)
+-	}
+-
+-	// Windows: Directory metadata changes are automatically durable
+-	// No action needed - this is not a bug, it's how Windows filesystems work
+-	return nil
+-}
+diff --git a/pkg/storage/wal_test.go b/pkg/storage/wal_test.go
+index 49f051fda..f733d290e 100644
+--- a/pkg/storage/wal_test.go
++++ b/pkg/storage/wal_test.go
+@@ -4 +3,0 @@ import (
+-	"bufio"
+@@ -702 +700,0 @@ func TestWAL_InternalBranchErrors(t *testing.T) {
+-			writer: bufio.NewWriterSize(&fixtureowner.ErrorWriter{Err: errors.New("flush boom")}, 16),
+@@ -704 +702,2 @@ func TestWAL_InternalBranchErrors(t *testing.T) {
+-		_, _ = bad.writer.Write([]byte("trigger flush"))
++		bad.physical.ResetWriter(&fixtureowner.ErrorWriter{Err: errors.New("flush boom")})
++		_, _ = bad.physical.Writer().Write([]byte("trigger flush"))
+@@ -713,2 +711,0 @@ func TestWAL_InternalBranchErrors(t *testing.T) {
+-			writer: bufio.NewWriterSize(bytes.NewBuffer(nil), 16),
+-			file:   os.NewFile(^uintptr(0), "invalid"),
+@@ -715,0 +713,2 @@ func TestWAL_InternalBranchErrors(t *testing.T) {
++		w.physical.Install(os.NewFile(^uintptr(0), "invalid"))
++		w.physical.ResetWriter(bytes.NewBuffer(nil))
+@@ -2577,2 +2575,0 @@ func TestWAL_TruncateAfterSnapshot(t *testing.T) {
+-			file:   f,
+-			writer: bufio.NewWriterSize(bytes.NewBuffer(nil), 16),
+@@ -2579,0 +2577,2 @@ func TestWAL_TruncateAfterSnapshot(t *testing.T) {
++		w.physical.Install(f)
++		w.physical.ResetWriter(bytes.NewBuffer(nil))
+@@ -2614,2 +2612,0 @@ func TestWAL_TruncateAfterSnapshot(t *testing.T) {
+-				file:   f,
+-				writer: bufio.NewWriterSize(&fixtureowner.ErrorWriter{Err: fmt.Errorf("flush-fail")}, 16),
+@@ -2617 +2614,3 @@ func TestWAL_TruncateAfterSnapshot(t *testing.T) {
+-			_, _ = w.writer.WriteString("pending")
++			w.physical.Install(f)
++			w.physical.ResetWriter(&fixtureowner.ErrorWriter{Err: fmt.Errorf("flush-fail")})
++			_, _ = w.physical.Writer().WriteString("pending")
+@@ -2631,2 +2629,0 @@ func TestWAL_TruncateAfterSnapshot(t *testing.T) {
+-				file:   f,
+-				writer: bufio.NewWriterSize(bytes.NewBuffer(nil), 16),
+@@ -2633,0 +2631,2 @@ func TestWAL_TruncateAfterSnapshot(t *testing.T) {
++			w.physical.Install(f)
++			w.physical.ResetWriter(bytes.NewBuffer(nil))
+@@ -2650,2 +2648,0 @@ func TestWAL_TruncateAfterSnapshot(t *testing.T) {
+-				file:   backingFile,
+-				writer: bufio.NewWriterSize(bytes.NewBuffer(nil), 16),
+@@ -2652,0 +2650,2 @@ func TestWAL_TruncateAfterSnapshot(t *testing.T) {
++			w.physical.Install(backingFile)
++			w.physical.ResetWriter(bytes.NewBuffer(nil))
+diff --git a/pkg/storage/wal_writer_recovery.go b/pkg/storage/wal_writer_recovery.go
+index a323a263d..06b7879af 100644
+--- a/pkg/storage/wal_writer_recovery.go
++++ b/pkg/storage/wal_writer_recovery.go
+@@ -4 +3,0 @@ import (
+-	"bufio"
+@@ -15,3 +14,7 @@ import (
+-// setWriterLocked installs a fresh bufio writer over target. A failed writer
+-// is replaced only through this owner, so its sticky error state is cleared
+-// together with the buffer that still held bytes the file never accepted.
++func (w *WAL) installFileLocked(file *os.File) {
++	w.physical.Install(file)
++	w.encoder = valueconvert.PropertyJSON.NewEncoder(w.physical.Writer())
++}
++
++// setWriterLocked discards the failed buffer after recovery proves the
++// on-disk prefix, retaining the original underlying target.
+@@ -19,7 +22,2 @@ func (w *WAL) setWriterLocked(target io.Writer) {
+-	if target == nil {
+-		target = w.file
+-	}
+-	w.writerTarget = target
+-	w.writer = bufio.NewWriterSize(target, 64*1024)
+-	w.encoder = valueconvert.PropertyJSON.NewEncoder(w.writer)
+-	w.writerPoisoned = false
++	w.physical.ResetWriter(target)
++	w.encoder = valueconvert.PropertyJSON.NewEncoder(w.physical.Writer())
+@@ -38 +36 @@ func (w *WALEngine) writerRecoveryNeeded(ctx context.Context) (bool, error) {
+-	return w.wal.writerPoisoned, nil
++	return w.wal.physical.Poisoned(), nil
+@@ -49 +47 @@ func (w *WAL) settleWriterForRecoveryReadLocked() error {
+-	if w.writerPoisoned {
++	if w.physical.Poisoned() {
+@@ -66 +64 @@ func (w *WAL) settleWriterForRecoveryReadLocked() error {
+-		w.writerPoisoned = true
++		w.physical.MarkPoisoned()
+@@ -76 +74 @@ func (w *WAL) recoverPoisonedWriterLocked() error {
+-	if w.config == nil || w.config.Dir == "" || w.file == nil {
++	if w.config == nil || w.config.Dir == "" || w.physical.Handle() == nil {
+@@ -79,4 +77 @@ func (w *WAL) recoverPoisonedWriterLocked() error {
+-	target := w.writerTarget
+-	if target == nil {
+-		target = w.file
+-	}
++	target := w.physical.Target()
+@@ -110,3 +105 @@ func (w *WAL) recoverPoisonedWriterLocked() error {
+-		w.syncMu.Lock()
+-		syncErr := rw.Sync()
+-		w.syncMu.Unlock()
++		syncErr := w.physical.Sync(rw)
+@@ -154 +147 @@ func (w *WAL) recoverPoisonedWriterLocked() error {
+-		w.writerPoisoned = true
++		w.physical.MarkPoisoned()
+@@ -157 +149,0 @@ func (w *WAL) recoverPoisonedWriterLocked() error {
+-	w.writerPoisoned = false
+@@ -174,3 +166 @@ func (w *WAL) probeRecoveredWriterLocked(rw *os.File, target io.Writer, boundary
+-		w.syncMu.Lock()
+-		syncErr := rw.Sync()
+-		w.syncMu.Unlock()
++		syncErr := w.physical.Sync(rw)

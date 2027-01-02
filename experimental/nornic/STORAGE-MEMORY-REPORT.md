@@ -46,4 +46,4 @@ Package tests, race tests and experimental-package vet pass. The opt-in footprin
 
 Raw receipts: [footprint](results/storage-memory/footprint.txt), [allocation benchmarks](results/storage-memory/bench.txt), [tests](results/storage-memory/tests.txt), [race](results/storage-memory/race.txt), [vet](results/storage-memory/vet.txt). Inherited root vet findings remain recorded in the initial baseline.
 
-Reproduce the footprint run with NORNIC_FOOTPRINT_EXPERIMENT=1 and `go test ./experimental/nornic -run ^TestBadgerStorageFootprint$ -count=3 -v`. Reproduce allocations with `go test ./experimental/nornic -run ^$ -bench ^BenchmarkPredicateMemory$ -benchmem -benchtime=300ms -count=3 -cpu=1`. Run timing experiments separately from storage tests.
+Reproduce the footprint run with HBDB_FOOTPRINT_EXPERIMENT=1 and `go test ./experimental/nornic -run ^TestBadgerStorageFootprint$ -count=3 -v`. Reproduce allocations with `go test ./experimental/nornic -run ^$ -bench ^BenchmarkPredicateMemory$ -benchmem -benchtime=300ms -count=3 -cpu=1`. Run timing experiments separately from storage tests.

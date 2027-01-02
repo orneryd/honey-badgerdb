@@ -1,0 +1,12 @@
+{"mode": "async", "trial": 1, "variant": "baseline", "count": 100, "median_ms": 0.5869375, "p95_ms": 1.122916}
+{"mode": "async", "trial": 1, "variant": "native", "count": 100, "median_ms": 0.589417, "p95_ms": 0.794958}
+{"mode": "async", "trial": 2, "variant": "native", "count": 100, "median_ms": 0.5748125, "p95_ms": 0.941583}
+{"mode": "async", "trial": 2, "variant": "baseline", "count": 100, "median_ms": 0.623334, "p95_ms": 1.10125}
+{"mode": "async", "trial": 3, "variant": "baseline", "count": 100, "median_ms": 0.6215835000000001, "p95_ms": 1.069917}
+{"mode": "async", "trial": 3, "variant": "native", "count": 100, "median_ms": 0.613375, "p95_ms": 0.958833}
+{"mode": "quorum", "trial": 1, "variant": "baseline", "count": 100, "median_ms": 20.334062, "p95_ms": 31.215042}
+{"mode": "quorum", "trial": 1, "variant": "native", "count": 100, "median_ms": 44.7429585, "p95_ms": 66.527792}
+{"mode": "quorum", "trial": 2, "variant": "native", "count": 100, "median_ms": 47.273708, "p95_ms": 65.593666}
+{"mode": "quorum", "trial": 2, "variant": "baseline", "count": 100, "median_ms": 20.0595625, "p95_ms": 31.421125}
+{"mode": "quorum", "trial": 3, "variant": "baseline", "count": 100, "median_ms": 21.0295835, "p95_ms": 28.795583}
+{"mode": "quorum", "trial": 3, "variant": "native", "count": 100, "median_ms": 51.4491875, "p95_ms": 67.620333}

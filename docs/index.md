@@ -5,6 +5,11 @@
 - [Live data-file encryption in the fork](encryption-algorithms.md)
 - [Experimental property codecs](../experimental/nornic/README.md)
 
+## Replication
+
+- [Deploy an embedded Paxos KV group](replication/paxos.md)
+- [NornicDB replication journal handoff](replication/embedded-journal-writer.md)
+
 ## Upstream Badger guides
 
 - [Transactions, iterators and backups](quickstart.md)

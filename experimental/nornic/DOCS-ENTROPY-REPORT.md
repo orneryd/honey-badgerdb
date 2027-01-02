@@ -157,12 +157,12 @@ All new codecs are opt-in test-harness candidates. Production Badger table forma
 ## Reproduce
 
 ```powershell
-$env:NORNIC_DOCS_CORPUS='C:/Data/src/NornicDB/docs'
-$env:NORNIC_DOCS_RESULTS='C:/temp/nornic-docs-entropy'
+$env:HBDB_DOCS_CORPUS='C:/Data/src/NornicDB/docs'
+$env:HBDB_DOCS_RESULTS='C:/temp/nornic-docs-entropy'
 go test ./experimental/nornic -run '^TestDocsEntropyExperiment$' -count=1 -v -timeout 30m
-# Optional comma-separated filters: NORNIC_DOCS_CODECS, NORNIC_DOCS_SHAPES.
+# Optional comma-separated filters: HBDB_DOCS_CODECS, HBDB_DOCS_SHAPES.
 # Repeat three times. The original receipt families retain before/after candidates.
-$env:NORNIC_DOCS_SWEEP_RESULTS='C:/temp/nornic-docs-outliers.json'
+$env:HBDB_DOCS_SWEEP_RESULTS='C:/temp/nornic-docs-outliers.json'
 go test ./experimental/nornic -run '^TestDocsOutlierSweep$' -count=1
 go test ./experimental/nornic -run '^$' -bench '^BenchmarkDocsFloatStorage$' -benchmem -benchtime=300ms -count=3 -cpu=1
 ```

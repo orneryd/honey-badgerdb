@@ -119,13 +119,13 @@ type docsCodec struct {
 }
 
 func TestDocsEntropyExperiment(t *testing.T) {
-	root := os.Getenv("NORNIC_DOCS_CORPUS")
+	root := os.Getenv("HBDB_DOCS_CORPUS")
 	if root == "" {
-		t.Skip("set NORNIC_DOCS_CORPUS to a Nornic docs directory")
+		t.Skip("set HBDB_DOCS_CORPUS to a Nornic docs directory")
 	}
-	outdir := os.Getenv("NORNIC_DOCS_RESULTS")
+	outdir := os.Getenv("HBDB_DOCS_RESULTS")
 	if outdir == "" {
-		t.Fatal("NORNIC_DOCS_RESULTS required")
+		t.Fatal("HBDB_DOCS_RESULTS required")
 	}
 	if err := os.MkdirAll(outdir, 0755); err != nil {
 		t.Fatal(err)
@@ -299,12 +299,12 @@ func TestDocsEntropyExperiment(t *testing.T) {
 	}
 	sort.Strings(shapes)
 	for _, shape := range shapes {
-		if selection := os.Getenv("NORNIC_DOCS_SHAPES"); selection != "" && !strings.Contains(","+selection+",", ","+shape+",") {
+		if selection := os.Getenv("HBDB_DOCS_SHAPES"); selection != "" && !strings.Contains(","+selection+",", ","+shape+",") {
 			continue
 		}
 		blocks := groups[shape]
 		for ci, c := range codecs {
-			if selection := os.Getenv("NORNIC_DOCS_CODECS"); selection != "" && !strings.Contains(","+selection+",", ","+c.name+",") {
+			if selection := os.Getenv("HBDB_DOCS_CODECS"); selection != "" && !strings.Contains(","+selection+",", ","+c.name+",") {
 				continue
 			}
 			if ci >= 4 && c.name != "dictionary-zstd" && c.name != "sampled-zstd" && !blocks[0].numeric {

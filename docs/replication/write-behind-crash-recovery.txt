@@ -1,0 +1,48 @@
+writer=previous reader=previous
+=== RUN   TestHBDBWriteBehindCrash
+--- PASS: TestHBDBWriteBehindCrash (0.41s)
+=== RUN   TestHBDBWriteBehindCrash
+--- PASS: TestHBDBWriteBehindCrash (0.24s)
+=== RUN   TestHBDBWriteBehindCrash
+--- PASS: TestHBDBWriteBehindCrash (0.44s)
+=== RUN   TestHBDBWriteBehindCrash
+--- PASS: TestHBDBWriteBehindCrash (0.36s)
+=== RUN   TestHBDBWriteBehindCrash
+--- PASS: TestHBDBWriteBehindCrash (0.56s)
+PASS
+writer=candidate reader=previous
+=== RUN   TestHBDBWriteBehindCrash
+--- PASS: TestHBDBWriteBehindCrash (0.50s)
+=== RUN   TestHBDBWriteBehindCrash
+--- PASS: TestHBDBWriteBehindCrash (0.26s)
+=== RUN   TestHBDBWriteBehindCrash
+--- PASS: TestHBDBWriteBehindCrash (0.57s)
+=== RUN   TestHBDBWriteBehindCrash
+--- PASS: TestHBDBWriteBehindCrash (0.35s)
+=== RUN   TestHBDBWriteBehindCrash
+--- PASS: TestHBDBWriteBehindCrash (0.52s)
+PASS
+writer=previous reader=candidate
+=== RUN   TestHBDBWriteBehindCrash
+--- PASS: TestHBDBWriteBehindCrash (0.27s)
+=== RUN   TestHBDBWriteBehindCrash
+--- PASS: TestHBDBWriteBehindCrash (0.26s)
+=== RUN   TestHBDBWriteBehindCrash
+--- PASS: TestHBDBWriteBehindCrash (0.87s)
+=== RUN   TestHBDBWriteBehindCrash
+--- PASS: TestHBDBWriteBehindCrash (0.45s)
+=== RUN   TestHBDBWriteBehindCrash
+--- PASS: TestHBDBWriteBehindCrash (0.25s)
+PASS
+writer=candidate reader=candidate
+=== RUN   TestHBDBWriteBehindCrash
+--- PASS: TestHBDBWriteBehindCrash (0.34s)
+=== RUN   TestHBDBWriteBehindCrash
+--- PASS: TestHBDBWriteBehindCrash (0.24s)
+=== RUN   TestHBDBWriteBehindCrash
+--- PASS: TestHBDBWriteBehindCrash (0.52s)
+=== RUN   TestHBDBWriteBehindCrash
+--- PASS: TestHBDBWriteBehindCrash (0.51s)
+=== RUN   TestHBDBWriteBehindCrash
+--- PASS: TestHBDBWriteBehindCrash (0.26s)
+PASS

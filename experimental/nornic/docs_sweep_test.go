@@ -14,13 +14,13 @@ import (
 )
 
 func TestDocsOutlierSweep(t *testing.T) {
-	root := os.Getenv("NORNIC_DOCS_CORPUS")
+	root := os.Getenv("HBDB_DOCS_CORPUS")
 	if root == "" {
 		t.Skip("opt-in documentation corpus")
 	}
-	out := os.Getenv("NORNIC_DOCS_SWEEP_RESULTS")
+	out := os.Getenv("HBDB_DOCS_SWEEP_RESULTS")
 	if out == "" {
-		t.Skip("set NORNIC_DOCS_SWEEP_RESULTS")
+		t.Skip("set HBDB_DOCS_SWEEP_RESULTS")
 	}
 	seed, err := os.ReadFile(filepath.Join(root, "README.md"))
 	if err != nil {

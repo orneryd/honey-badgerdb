@@ -1,0 +1,67 @@
+Linux aarch64
+ext4
+ 13:28:26 up 5 min,  1 user,  load average: 0.01, 0.02, 0.00
+goos: linux
+goarch: arm64
+pkg: github.com/orneryd/nornicdb/pkg/storage
+BenchmarkHBDBGroupCommit/value=128/direct-sync           	     120	    470583 ns/op	   1122685 p95-ns/ack	   32011 B/op	     252 allocs/op
+BenchmarkHBDBGroupCommit/value=128/direct-sync           	     120	    514921 ns/op	   1002359 p95-ns/ack	   31982 B/op	     251 allocs/op
+BenchmarkHBDBGroupCommit/value=128/direct-sync           	     120	    388358 ns/op	    903614 p95-ns/ack	   31980 B/op	     251 allocs/op
+BenchmarkHBDBGroupCommit/value=128/direct-sync           	     120	    619601 ns/op	   1456166 p95-ns/ack	   31979 B/op	     251 allocs/op
+BenchmarkHBDBGroupCommit/value=128/direct-sync           	     120	    394981 ns/op	    952195 p95-ns/ack	   31980 B/op	     251 allocs/op
+BenchmarkHBDBGroupCommit/value=128/direct-sync-8         	     120	    195811 ns/op	   3391141 p95-ns/ack	   33621 B/op	     275 allocs/op
+BenchmarkHBDBGroupCommit/value=128/direct-sync-8         	     120	    198434 ns/op	   3009954 p95-ns/ack	   33435 B/op	     273 allocs/op
+BenchmarkHBDBGroupCommit/value=128/direct-sync-8         	     120	    225145 ns/op	   4432874 p95-ns/ack	   33259 B/op	     270 allocs/op
+BenchmarkHBDBGroupCommit/value=128/direct-sync-8         	     120	    335888 ns/op	   7099805 p95-ns/ack	   33286 B/op	     270 allocs/op
+BenchmarkHBDBGroupCommit/value=128/direct-sync-8         	     120	    177762 ns/op	   2578562 p95-ns/ack	   33368 B/op	     271 allocs/op
+BenchmarkHBDBGroupCommit/value=128/hbdb-group-sync       	     120	    511418 ns/op	   1130644 p95-ns/ack	   31994 B/op	     251 allocs/op
+BenchmarkHBDBGroupCommit/value=128/hbdb-group-sync       	     120	    522912 ns/op	   1069606 p95-ns/ack	   31980 B/op	     251 allocs/op
+BenchmarkHBDBGroupCommit/value=128/hbdb-group-sync       	     120	    467767 ns/op	    987902 p95-ns/ack	   31994 B/op	     251 allocs/op
+BenchmarkHBDBGroupCommit/value=128/hbdb-group-sync       	     120	    777193 ns/op	   2373868 p95-ns/ack	   31979 B/op	     251 allocs/op
+BenchmarkHBDBGroupCommit/value=128/hbdb-group-sync       	     120	    613748 ns/op	   1813107 p95-ns/ack	   31981 B/op	     251 allocs/op
+BenchmarkHBDBGroupCommit/value=128/hbdb-group-sync-8     	     120	    258975 ns/op	   3490556 p95-ns/ack	   33097 B/op	     266 allocs/op
+BenchmarkHBDBGroupCommit/value=128/hbdb-group-sync-8     	     120	    193231 ns/op	   4225973 p95-ns/ack	   33226 B/op	     268 allocs/op
+BenchmarkHBDBGroupCommit/value=128/hbdb-group-sync-8     	     120	    149990 ns/op	   1851689 p95-ns/ack	   33501 B/op	     273 allocs/op
+BenchmarkHBDBGroupCommit/value=128/hbdb-group-sync-8     	     120	    145053 ns/op	   1712655 p95-ns/ack	   32973 B/op	     264 allocs/op
+BenchmarkHBDBGroupCommit/value=128/hbdb-group-sync-8     	     120	    198176 ns/op	   2330911 p95-ns/ack	   33268 B/op	     269 allocs/op
+BenchmarkHBDBGroupCommit/value=128/write-behind-wal-sync           	     120	   1466593 ns/op	   2789220 p95-ns/ack	   32934 B/op	     131 allocs/op
+BenchmarkHBDBGroupCommit/value=128/write-behind-wal-sync           	     120	   2291025 ns/op	   6372985 p95-ns/ack	   14144 B/op	     129 allocs/op
+BenchmarkHBDBGroupCommit/value=128/write-behind-wal-sync           	     120	   1299564 ns/op	   3279821 p95-ns/ack	   14144 B/op	     129 allocs/op
+BenchmarkHBDBGroupCommit/value=128/write-behind-wal-sync           	     120	   1166220 ns/op	   2576070 p95-ns/ack	   14137 B/op	     129 allocs/op
+BenchmarkHBDBGroupCommit/value=128/write-behind-wal-sync           	     120	   1002716 ns/op	   3030963 p95-ns/ack	   14134 B/op	     129 allocs/op
+BenchmarkHBDBGroupCommit/value=128/write-behind-wal-sync-8         	     120	   2113888 ns/op	  71906898 p95-ns/ack	   15024 B/op	     134 allocs/op
+BenchmarkHBDBGroupCommit/value=128/write-behind-wal-sync-8         	     120	   1308184 ns/op	  29981675 p95-ns/ack	   14909 B/op	     134 allocs/op
+BenchmarkHBDBGroupCommit/value=128/write-behind-wal-sync-8         	     120	   1239670 ns/op	  27943115 p95-ns/ack	   14993 B/op	     134 allocs/op
+BenchmarkHBDBGroupCommit/value=128/write-behind-wal-sync-8         	     120	   1038667 ns/op	  24654204 p95-ns/ack	   15001 B/op	     134 allocs/op
+BenchmarkHBDBGroupCommit/value=128/write-behind-wal-sync-8         	     120	   1477337 ns/op	  39792576 p95-ns/ack	   15163 B/op	     135 allocs/op
+BenchmarkHBDBGroupCommit/value=8192/direct-sync                    	     120	   1347828 ns/op	   2387877 p95-ns/ack	   62834 B/op	     232 allocs/op
+BenchmarkHBDBGroupCommit/value=8192/direct-sync                    	     120	    638979 ns/op	   1985231 p95-ns/ack	   62815 B/op	     232 allocs/op
+BenchmarkHBDBGroupCommit/value=8192/direct-sync                    	     120	    820610 ns/op	   2160305 p95-ns/ack	   62815 B/op	     232 allocs/op
+BenchmarkHBDBGroupCommit/value=8192/direct-sync                    	     120	   1715512 ns/op	   4375774 p95-ns/ack	   62828 B/op	     232 allocs/op
+BenchmarkHBDBGroupCommit/value=8192/direct-sync                    	     120	    776304 ns/op	   1603461 p95-ns/ack	   62815 B/op	     232 allocs/op
+BenchmarkHBDBGroupCommit/value=8192/direct-sync-8                  	     120	    226526 ns/op	   2393879 p95-ns/ack	   69047 B/op	     253 allocs/op
+BenchmarkHBDBGroupCommit/value=8192/direct-sync-8                  	     120	    126471 ns/op	   1293851 p95-ns/ack	   68440 B/op	     250 allocs/op
+BenchmarkHBDBGroupCommit/value=8192/direct-sync-8                  	     120	    227573 ns/op	   5814623 p95-ns/ack	   67643 B/op	     247 allocs/op
+BenchmarkHBDBGroupCommit/value=8192/direct-sync-8                  	     120	    489039 ns/op	  31222672 p95-ns/ack	   67630 B/op	     247 allocs/op
+BenchmarkHBDBGroupCommit/value=8192/direct-sync-8                  	     120	    389746 ns/op	   8643022 p95-ns/ack	   68391 B/op	     250 allocs/op
+BenchmarkHBDBGroupCommit/value=8192/hbdb-group-sync                	     120	   1178175 ns/op	   2270135 p95-ns/ack	   62816 B/op	     232 allocs/op
+BenchmarkHBDBGroupCommit/value=8192/hbdb-group-sync                	     120	    697534 ns/op	   1101320 p95-ns/ack	   62815 B/op	     232 allocs/op
+BenchmarkHBDBGroupCommit/value=8192/hbdb-group-sync                	     120	    372272 ns/op	    470101 p95-ns/ack	   62815 B/op	     232 allocs/op
+BenchmarkHBDBGroupCommit/value=8192/hbdb-group-sync                	     120	    372748 ns/op	    466601 p95-ns/ack	   62815 B/op	     232 allocs/op
+BenchmarkHBDBGroupCommit/value=8192/hbdb-group-sync                	     120	    365855 ns/op	    442686 p95-ns/ack	   62817 B/op	     232 allocs/op
+BenchmarkHBDBGroupCommit/value=8192/hbdb-group-sync-8              	     120	    118409 ns/op	   1197191 p95-ns/ack	   68287 B/op	     249 allocs/op
+BenchmarkHBDBGroupCommit/value=8192/hbdb-group-sync-8              	     120	    116819 ns/op	   1057822 p95-ns/ack	   70320 B/op	     255 allocs/op
+BenchmarkHBDBGroupCommit/value=8192/hbdb-group-sync-8              	     120	    103609 ns/op	   1203940 p95-ns/ack	   69652 B/op	     253 allocs/op
+BenchmarkHBDBGroupCommit/value=8192/hbdb-group-sync-8              	     120	    108264 ns/op	   1130111 p95-ns/ack	   68618 B/op	     249 allocs/op
+BenchmarkHBDBGroupCommit/value=8192/hbdb-group-sync-8              	     120	    107731 ns/op	   1004325 p95-ns/ack	   69671 B/op	     253 allocs/op
+BenchmarkHBDBGroupCommit/value=8192/write-behind-wal-sync          	     120	    345923 ns/op	    461352 p95-ns/ack	   42782 B/op	     130 allocs/op
+BenchmarkHBDBGroupCommit/value=8192/write-behind-wal-sync          	     120	    390131 ns/op	    560431 p95-ns/ack	   42769 B/op	     130 allocs/op
+BenchmarkHBDBGroupCommit/value=8192/write-behind-wal-sync          	     120	    365910 ns/op	    476935 p95-ns/ack	   42771 B/op	     130 allocs/op
+BenchmarkHBDBGroupCommit/value=8192/write-behind-wal-sync          	     120	    344159 ns/op	    453727 p95-ns/ack	   42771 B/op	     130 allocs/op
+BenchmarkHBDBGroupCommit/value=8192/write-behind-wal-sync          	     120	    387152 ns/op	    498059 p95-ns/ack	   42771 B/op	     130 allocs/op
+BenchmarkHBDBGroupCommit/value=8192/write-behind-wal-sync-8        	     120	    357380 ns/op	   7122737 p95-ns/ack	   51470 B/op	     135 allocs/op
+BenchmarkHBDBGroupCommit/value=8192/write-behind-wal-sync-8        	     120	    285400 ns/op	   4135299 p95-ns/ack	   48393 B/op	     133 allocs/op
+BenchmarkHBDBGroupCommit/value=8192/write-behind-wal-sync-8        	     120	    331404 ns/op	   4031429 p95-ns/ack	   49601 B/op	     134 allocs/op
+BenchmarkHBDBGroupCommit/value=8192/write-behind-wal-sync-8        	     120	   1313759 ns/op	 100914634 p95-ns/ack	   48477 B/op	     134 allocs/op
+BenchmarkHBDBGroupCommit/value=8192/write-behind-wal-sync-8        	     120	    285309 ns/op	   3046144 p95-ns/ack	   50797 B/op	     133 allocs/op
+PASS

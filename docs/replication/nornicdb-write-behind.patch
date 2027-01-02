@@ -1,0 +1,1232 @@
+diff --git a/pkg/storage/badger_adjacency_read.go b/pkg/storage/badger_adjacency_read.go
+index 44903f82448c9e9c5660e34bd808b3b163846767..a69e173c32580529b647a0d45b289cda252b6d13 100644
+--- a/pkg/storage/badger_adjacency_read.go
++++ b/pkg/storage/badger_adjacency_read.go
+@@ -334,3 +334,3 @@ func (w *WriteBehindBuffer) liveAdjacencyLocked(ctx context.Context, id NodeID,
+-	visit(w.active)
+-	for i := len(w.draining) - 1; i >= 0 && cancelErr == nil; i-- {
+-		visit(w.draining[i])
++	visit(w.queue.ActiveLocked())
++	for i := len(w.queue.DrainingLocked()) - 1; i >= 0 && cancelErr == nil; i-- {
++		visit(w.queue.DrainingLocked()[i])
+diff --git a/pkg/storage/badger_read_view_test.go b/pkg/storage/badger_read_view_test.go
+index 6a6f9cd694c5ca3d6deb5a922bc8621918288738..9bcadf4af27afeaa74578e67f9695de0e43e4c3e 100644
+--- a/pkg/storage/badger_read_view_test.go
++++ b/pkg/storage/badger_read_view_test.go
+@@ -84 +84 @@ func TestSnapshotOverlayCaptureClasses(t *testing.T) {
+-			require.Empty(t, b.writeBehind.draining)
++			require.Empty(t, b.writeBehind.queue.DrainingLocked())
+@@ -313 +313 @@ func TestSnapshotOverlaySchemaAndCounterRetirement(t *testing.T) {
+-	generation := b.writeBehind.draining[0]
++	generation := b.writeBehind.queue.DrainingLocked()[0]
+@@ -332 +332 @@ func TestSnapshotOverlayLateSchemaTracking(t *testing.T) {
+-	generation := b.writeBehind.draining[0]
++	generation := b.writeBehind.queue.DrainingLocked()[0]
+diff --git a/pkg/storage/badger_transaction_receipt.go b/pkg/storage/badger_transaction_receipt.go
+index 330e4bcd4ef04d4fd9e1885b4a57409d19d85ee5..3909c0d747ae433591d0a1b00b3d486348531620 100644
+--- a/pkg/storage/badger_transaction_receipt.go
++++ b/pkg/storage/badger_transaction_receipt.go
+@@ -96 +96 @@ func (w *WriteBehindBuffer) logicalReceiptPresentLocked(ctx context.Context, nam
+-	present, err := contains(ctx, w.active)
++	present, err := contains(ctx, w.queue.ActiveLocked())
+@@ -100 +100 @@ func (w *WriteBehindBuffer) logicalReceiptPresentLocked(ctx context.Context, nam
+-	for _, generation := range w.draining {
++	for _, generation := range w.queue.DrainingLocked() {
+diff --git a/pkg/storage/commit_buffer.go b/pkg/storage/commit_buffer.go
+index 9526f10746393f5d66dbf0f2385b72fab40c3d44..2bf9ec30a71b95180ee11f1c6ce08a3a1d42f464 100644
+--- a/pkg/storage/commit_buffer.go
++++ b/pkg/storage/commit_buffer.go
+@@ -22 +22 @@ import (
+-	"github.com/orneryd/nornicdb/pkg/lifecycle"
++	"github.com/orneryd/hbdb/writebehind"
+@@ -449,40 +449,3 @@ type WriteBehindBuffer struct {
+-	active       *CommitBuffer
+-	draining     []*CommitBuffer
+-	opCount      int
+-
+-	interval time.Duration
+-	maxOps   int
+-	apply    func(*CommitBuffer) error
+-	// dispatch delivers the notifications a replay queued. A drain calls
+-	// it once it released its claim on the generation, unless its caller
+-	// holds write-order stripes and delivers them itself.
+-	dispatch func()
+-
+-	// Adaptive sizing: draining a generation is deterministic — a drain of
+-	// size S at throughput R takes S/R — so the size threshold that rotates
+-	// the active generation tracks measured throughput: targetOps ≈ R ×
+-	// current delay, clamped to [minAdaptiveOps, effectiveMaxOps]. The
+-	// current delay itself tracks the measured drain (disk) latency: after
+-	// every successful drain it moves toward the drain's EWMA duration,
+-	// clamped to [minDelay, maxDelay], so both the rotation cadence and the
+-	// generation size follow real write conditions instead of a static
+-	// guess. drainRate, targetOps, drainDur and curInterval are written
+-	// only under mu, in the drain path's short bookkeeping section — apply
+-	// runs without holding any buffer lock.
+-	//
+-	// maxOps is the manual cap: >0 uses it, the sentinel 0 means auto and
+-	// falls back to defaultWriteBehindMaxOps. When a manual cap binds
+-	// (rate × delay exceeds it), the size rotation fires before the
+-	// interval tick, so the effective delay shrinks to cap/rate
+-	// automatically; warn reports the mismatch.
+-	drainRate   float64       // EWMA ops/sec of successful applies
+-	targetOps   int           // current size-threshold; effective max until first drain
+-	drainDur    time.Duration // EWMA duration of successful applies (disk delay)
+-	curInterval time.Duration // adaptive rotation delay; interval until first drain
+-	minDelay    time.Duration
+-	maxDelay    time.Duration
+-
+-	// warn, when set, receives sizing-mismatch diagnostics. Called at most
+-	// once per state change: cap-binding, cap-idle, back to balanced.
+-	warn      func(string)
+-	warnState int // 0 balanced/unset, 1 cap binds, 2 cap never binds, 3 delay pinned
++	queue        writebehind.Queue[*CommitBuffer]
++	apply        func(*CommitBuffer) error
++	dispatch     func()
+@@ -500,9 +462,0 @@ type WriteBehindBuffer struct {
+-
+-	flushCh chan struct{} // size threshold: rotate and drain
+-	drainCh chan struct{} // caller already rotated: drain only
+-	// work is the buffer's one owner: the background flusher is its accepted
+-	// work and Close is its one stop.
+-	work lifecycle.WorkLifetime
+-
+-	errMu   sync.Mutex
+-	lastErr error
+@@ -511,14 +464,0 @@ type WriteBehindBuffer struct {
+-// minAdaptiveOps keeps a slow flusher from rotating into generation sizes so
+-// small that per-drain fixed costs (Badger commit, count locks) dominate.
+-const minAdaptiveOps = 1000
+-
+-// defaultWriteBehindMaxOps caps auto-sized generations when no manual max is
+-// configured (maxOps sentinel 0). 100,000 buffered operations is the
+-// researched default: at ~0.5-2KB per buffered write that is ~50-200MB of
+-// unflushed memory, in the same band as InnoDB's 16MB redo-log buffer,
+-// RocksDB's 64MB write buffer and MongoDB's 100ms journal group-commit
+-// window. It bounds memory on oversized hardware while leaving the adaptive
+-// target (throughput x delay) 100x headroom above minAdaptiveOps (1,000), so
+-// a manual cap is only needed to tune for unusual hardware.
+-const defaultWriteBehindMaxOps = 100_000
+-
+@@ -548,22 +488,3 @@ func NewWriteBehindBuffer(interval time.Duration, maxOps int, apply func(*Commit
+-	w := &WriteBehindBuffer{
+-		readTracking: true,
+-		active:       newCommitBuffer(),
+-		interval:     interval,
+-		curInterval:  interval,
+-		maxOps:       maxOps,
+-		targetOps:    maxOps,
+-		apply:        apply,
+-		minDelay:     defaultWriteBehindMinDelay,
+-		maxDelay:     defaultWriteBehindMaxDelay,
+-		flushCh:      make(chan struct{}, 1),
+-		drainCh:      make(chan struct{}, 1),
+-	}
+-	if w.minDelay > interval {
+-		w.minDelay = interval
+-	}
+-	if w.maxDelay < interval {
+-		w.maxDelay = interval
+-	}
+-	if w.work.Enter() {
+-		go w.run()
+-	}
++	w := &WriteBehindBuffer{readTracking: true, apply: apply}
++	w.initQueue(newCommitBuffer(), nil, interval, maxOps)
++	w.queue.Start()
+@@ -573,30 +494,26 @@ func NewWriteBehindBuffer(interval time.Duration, maxOps int, apply func(*Commit
+-// SetDelayBounds overrides the adaptive delay clamp. The zero sentinel keeps
+-// the default for that bound. The configured interval always stays inside
+-// the bounds. Must be called before the first drain; safe at any time.
+-func (w *WriteBehindBuffer) SetDelayBounds(minDelay, maxDelay time.Duration) {
+-	w.mu.Lock()
+-	if minDelay > 0 {
+-		w.minDelay = minDelay
+-	}
+-	if maxDelay > 0 {
+-		w.maxDelay = maxDelay
+-	}
+-	if w.minDelay > w.interval {
+-		w.minDelay = w.interval
+-	}
+-	if w.maxDelay < w.interval {
+-		w.maxDelay = w.interval
+-	}
+-	if w.curInterval < w.minDelay {
+-		w.curInterval = w.minDelay
+-	}
+-	if w.curInterval > w.maxDelay {
+-		w.curInterval = w.maxDelay
+-	}
+-	w.mu.Unlock()
+-}
+-
+-func (w *WriteBehindBuffer) signal() {
+-	select {
+-	case w.flushCh <- struct{}{}:
+-	default:
++func (w *WriteBehindBuffer) initQueue(active *CommitBuffer, sealed []*CommitBuffer, interval time.Duration, maxOps int) {
++	hooks := writebehind.Hooks[*CommitBuffer]{
++		New:  newCommitBuffer,
++		Seal: func(g *CommitBuffer, ops int) { g.ops = ops },
++		Apply: func(g *CommitBuffer) (int, error) {
++			if w.apply == nil {
++				return 0, nil
++			}
++			return g.ops, w.apply(g)
++		},
++		Dispatch: func() {
++			w.mu.RLock()
++			deliver := w.dispatch
++			w.mu.RUnlock()
++			if deliver != nil {
++				deliver()
++			}
++		},
++		IsApplied:   (*CommitBuffer).IsApplied,
++		Claimed:     func(g *CommitBuffer) bool { return g.draining.Load() },
++		Claim:       (*CommitBuffer).claimDrain,
++		Release:     (*CommitBuffer).releaseDrain,
++		MarkApplied: (*CommitBuffer).markApplied,
++		Retire:      w.removeDrained,
++		Settle:      (*CommitBuffer).settle,
++		ObserveWait: func(ctx context.Context) { observeWriteAdmissionWait(w, ctx) },
+@@ -603,0 +521 @@ func (w *WriteBehindBuffer) signal() {
++	w.queue.Init(&w.mu, hooks, active, sealed, interval, defaultWriteBehindMinDelay, defaultWriteBehindMaxDelay, maxOps)
+@@ -606,9 +524,3 @@ func (w *WriteBehindBuffer) signal() {
+-// signalDrain wakes replay for a generation a caller has already rotated.
+-// A slow worker can receive this wake after the caller returned and another
+-// generation started. Do not rotate that generation or postpone its timer.
+-// Keep the threshold wake independent so neither signal can mask the other.
+-func (w *WriteBehindBuffer) signalDrain() {
+-	select {
+-	case w.drainCh <- struct{}{}:
+-	default:
+-	}
++// SetDelayBounds overrides the adaptive delay clamp. Zero keeps the existing bound.
++func (w *WriteBehindBuffer) SetDelayBounds(minDelay, maxDelay time.Duration) {
++	w.queue.SetDelayBounds(minDelay, maxDelay)
+@@ -690 +602 @@ func (w *WriteBehindBuffer) Append(m BufferedMutation) error {
+-		w.active.addNode(m.Node)
++		w.queue.ActiveLocked().addNode(m.Node)
+@@ -692 +604 @@ func (w *WriteBehindBuffer) Append(m BufferedMutation) error {
+-		w.active.addEdge(m.Edge)
++		w.queue.ActiveLocked().addEdge(m.Edge)
+@@ -694 +606 @@ func (w *WriteBehindBuffer) Append(m BufferedMutation) error {
+-		w.active.addDelete(m.ID)
++		w.queue.ActiveLocked().addDelete(m.ID)
+@@ -696,2 +608 @@ func (w *WriteBehindBuffer) Append(m BufferedMutation) error {
+-	w.opCount++
+-	rotate := w.opCount >= w.targetSizeLocked() && w.targetSizeLocked() > 0
++	rotate := w.queue.AddOpsLocked(1)
+@@ -700 +611 @@ func (w *WriteBehindBuffer) Append(m BufferedMutation) error {
+-		w.signal()
++		w.queue.SignalRotation()
+@@ -713 +624 @@ func (w *WriteBehindBuffer) AppendCommit(c bufferedCommit) commitStates {
+-	w.active.AddCommit(c)
++	w.queue.ActiveLocked().AddCommit(c)
+@@ -718,4 +628,0 @@ func (w *WriteBehindBuffer) AppendCommit(c bufferedCommit) commitStates {
+-	w.opCount += len(c.ops) + len(c.writes) + len(c.deletes)
+-	if w.opCount < 1 {
+-		w.opCount = 1
+-	}
+@@ -747 +654 @@ func (w *WriteBehindBuffer) AppendCommit(c bufferedCommit) commitStates {
+-	rotate := w.opCount >= w.targetSizeLocked() && w.targetSizeLocked() > 0
++	rotate := w.queue.AddOpsLocked(len(c.ops) + len(c.writes) + len(c.deletes))
+@@ -750 +657 @@ func (w *WriteBehindBuffer) AppendCommit(c bufferedCommit) commitStates {
+-		w.signal()
++		w.queue.SignalRotation()
+@@ -755,65 +662 @@ func (w *WriteBehindBuffer) AppendCommit(c bufferedCommit) commitStates {
+-// rotate moves the active generation into draining and installs a fresh one.
+-// Rotation is O(1); writers immediately continue on the new generation.
+-// Optional frontier capture copies its generation pointers with cancellation.
+-func (w *WriteBehindBuffer) rotate(ctx context.Context, capture ...bool) ([]*CommitBuffer, error) {
+-	if err := w.mu.LockContext(ctx); err != nil {
+-		return nil, err
+-	}
+-	defer w.mu.Unlock()
+-	// Prepare the optional captured frontier before changing ownership. Once
+-	// rotation is applied, accepted replay owns the generation independently.
+-	var generations []*CommitBuffer
+-	if len(capture) > 0 && capture[0] {
+-		count := len(w.draining)
+-		if w.opCount != 0 {
+-			count++
+-		}
+-		if count > 0 {
+-			generations = make([]*CommitBuffer, count)
+-			var cancel bulkReadCancellation
+-			for i, generation := range w.draining {
+-				if err := cancel.check(ctx); err != nil {
+-					return nil, err
+-				}
+-				generations[i] = generation
+-			}
+-			if w.opCount != 0 {
+-				generations[count-1] = w.active
+-			}
+-		}
+-	}
+-	if err := ctx.Err(); err != nil {
+-		return nil, err
+-	}
+-	if w.opCount != 0 {
+-		w.active.ops = w.opCount
+-		w.draining = append(w.draining, w.active)
+-		w.active = newCommitBuffer()
+-		w.opCount = 0
+-	}
+-	return generations, nil
+-}
+-
+-// targetSizeLocked returns the current size threshold. Caller holds w.mu.
+-func (w *WriteBehindBuffer) targetSizeLocked() int {
+-	if w.drainRate <= 0 {
+-		return w.effectiveMaxLocked() // no measured throughput yet: trust the cap
+-	}
+-	target := int(w.drainRate * w.curInterval.Seconds())
+-	if target < minAdaptiveOps {
+-		target = minAdaptiveOps
+-	}
+-	if max := w.effectiveMaxLocked(); target > max {
+-		target = max
+-	}
+-	return target
+-}
+-
+-// effectiveMaxLocked returns the generation size cap: the manual max when
+-// configured, otherwise the auto default. Caller holds w.mu.
+-func (w *WriteBehindBuffer) effectiveMaxLocked() int {
+-	if w.maxOps > 0 {
+-		return w.maxOps
+-	}
+-	return defaultWriteBehindMaxOps
+-}
++func (w *WriteBehindBuffer) signal() { w.queue.SignalRotation() }
+@@ -821,34 +664 @@ func (w *WriteBehindBuffer) effectiveMaxLocked() int {
+-func (w *WriteBehindBuffer) run() {
+-	defer w.work.Leave()
+-	stop := w.work.Context().Done()
+-	timer := time.NewTimer(w.interval)
+-	defer timer.Stop()
+-	reset := func() {
+-		w.mu.RLock()
+-		d := w.curInterval
+-		w.mu.RUnlock()
+-		timer.Reset(d)
+-	}
+-	for {
+-		select {
+-		case <-stop:
+-			return
+-		case <-timer.C:
+-			_, _ = w.rotate(context.Background()) // accepted worker rotation cannot cancel
+-			w.drainOne(true, nil)
+-			reset()
+-		case <-w.drainCh:
+-			w.drainOne(true, nil)
+-		case <-w.flushCh:
+-			_, _ = w.rotate(context.Background()) // accepted worker rotation cannot cancel
+-			w.drainOne(true, nil)
+-			if !timer.Stop() {
+-				select {
+-				case <-timer.C:
+-				default:
+-				}
+-			}
+-			reset()
+-		}
+-	}
+-}
++func (w *WriteBehindBuffer) signalDrain() { w.queue.SignalDrain() }
+@@ -856,5 +665,0 @@ func (w *WriteBehindBuffer) run() {
+-// drainOne replays the oldest draining generation, if any, and none once
+-// until (when set) is retired. dispatch delivers the notifications the
+-// replay queued once the generation is retired and the claim released, so a
+-// listener that writes back never waits on a writer that waits for this
+-// generation.
+@@ -862,83 +667 @@ func (w *WriteBehindBuffer) drainOne(dispatch bool, until *CommitBuffer) {
+-	w.mu.RLock()
+-	buf := (*CommitBuffer)(nil)
+-	if len(w.draining) > 0 && (until == nil || slices.Contains(w.draining, until)) {
+-		buf = w.draining[0]
+-	}
+-	w.mu.RUnlock()
+-	if buf == nil {
+-		return
+-	}
+-	if buf.IsApplied() {
+-		w.removeDrained(buf)
+-		// Applied with no drain holding its claim (outside the drain loop,
+-		// its claim released): no drain will deliver or settle it, and a
+-		// flush delivers what it queued before it waits on it. A drain still
+-		// holding the claim settles it once its notifications are delivered.
+-		if !buf.draining.Load() {
+-			buf.settle()
+-		}
+-		return
+-	}
+-	if !buf.claimDrain() {
+-		return // another flusher (or Flush) is applying it
+-	}
+-	settled := false
+-	defer func() {
+-		if dispatch {
+-			w.mu.RLock()
+-			deliver := w.dispatch
+-			w.mu.RUnlock()
+-			if deliver != nil {
+-				deliver()
+-			}
+-		}
+-		// The generation settles after the notifications it queued are
+-		// delivered; a drain that does not dispatch hands them to its
+-		// caller, which holds them until its own publication point.
+-		if settled {
+-			buf.settle()
+-		}
+-	}()
+-	if w.apply != nil {
+-		start := time.Now()
+-		err := w.apply(buf)
+-		if err != nil {
+-			w.setLastErr(err)
+-			buf.releaseDrain() // retry on the next cycle
+-			return
+-		}
+-		// Throughput feedback, under mu only for the few value writes: a
+-		// drain of size S taking T seconds implies a sustainable generation
+-		// size of S/T × delay, and the delay itself moves toward the
+-		// measured drain latency.
+-		var warnMsg string
+-		w.mu.Lock()
+-		if buf.ops > 0 {
+-			dur := time.Since(start)
+-			inst := float64(buf.ops) / dur.Seconds()
+-			if w.drainRate <= 0 {
+-				w.drainRate = inst
+-				w.drainDur = dur
+-			} else {
+-				w.drainRate = 0.5*w.drainRate + 0.5*inst
+-				w.drainDur = time.Duration(0.5*float64(w.drainDur) + 0.5*float64(dur))
+-			}
+-			w.curInterval = w.drainDur
+-			if w.curInterval < w.minDelay {
+-				w.curInterval = w.minDelay
+-			}
+-			if w.curInterval > w.maxDelay {
+-				w.curInterval = w.maxDelay
+-			}
+-			w.targetOps = w.targetSizeLocked()
+-			warnMsg = w.sizingWarningLocked()
+-		}
+-		w.mu.Unlock()
+-		if warnMsg != "" && w.warn != nil {
+-			w.warn(warnMsg)
+-		}
+-	}
+-	w.setLastErr(nil) // this generation applied; a prior failure is resolved
+-	buf.markApplied()
+-	w.removeDrained(buf)
+-	settled = true
++	w.queue.DrainOne(dispatch, until)
+@@ -947,4 +670,2 @@ func (w *WriteBehindBuffer) drainOne(dispatch bool, until *CommitBuffer) {
+-func (w *WriteBehindBuffer) setLastErr(err error) {
+-	w.errMu.Lock()
+-	w.lastErr = err
+-	w.errMu.Unlock()
++func (w *WriteBehindBuffer) rotate(ctx context.Context, capture ...bool) ([]*CommitBuffer, error) {
++	return w.queue.Rotate(ctx, len(capture) > 0 && capture[0])
+@@ -958,6 +679,2 @@ func (w *WriteBehindBuffer) removeDrained(buf *CommitBuffer) {
+-	retired := false
+-	if len(w.draining) > 0 && w.draining[0] == buf {
+-		// Release the retired generation before repairing the pending index.
+-		// Reslicing alone retains it through the queue's backing array.
+-		w.draining[0] = nil
+-		w.draining = w.draining[1:]
++	retired := w.queue.RetireFrontLocked(buf)
++	if retired {
+@@ -965 +681,0 @@ func (w *WriteBehindBuffer) removeDrained(buf *CommitBuffer) {
+-		retired = true
+@@ -996 +712 @@ func (w *WriteBehindBuffer) removeDrained(buf *CommitBuffer) {
+-	if w.opCount == 0 && len(w.draining) == 0 {
++	if w.queue.ActiveOpsLocked() == 0 && len(w.queue.DrainingLocked()) == 0 {
+@@ -1031 +747 @@ func (w *WriteBehindBuffer) lockPendingWrites(ctx context.Context) (pendingWrite
+-	if w.opCount == 0 && len(w.draining) == 0 && (w.active == nil || len(w.active.order) == 0) {
++	if w.queue.ActiveOpsLocked() == 0 && len(w.queue.DrainingLocked()) == 0 && (w.queue.ActiveLocked() == nil || len(w.queue.ActiveLocked().order) == 0) {
+@@ -1227,84 +943 @@ func (w *WriteBehindBuffer) flushContext(ctx context.Context, dispatch, frontier
+-	if _, err := w.rotate(ctx); err != nil {
+-		return err
+-	}
+-	w.signalDrain()
+-	var last *CommitBuffer
+-	if frontier {
+-		if err := w.mu.RLockContext(ctx); err != nil {
+-			return err
+-		}
+-		if n := len(w.draining); n > 0 {
+-			last = w.draining[n-1]
+-		}
+-		w.mu.RUnlock()
+-		if last == nil {
+-			return nil
+-		}
+-	}
+-	noncancellable := ctx.Done() == nil
+-	lastPending := -1
+-	stalls := 0
+-	for {
+-		if err := ctx.Err(); err != nil {
+-			return err
+-		}
+-		if noncancellable {
+-			w.drainOne(dispatch, last)
+-		} else {
+-			// A cancellable waiter never becomes the accepted replay
+-			// owner. Wake the existing worker for the next generation;
+-			// cancellation can leave this wait while that worker keeps
+-			// the same claim, application and settlement lifetime.
+-			w.signalDrain()
+-		}
+-		if err := w.mu.RLockContext(ctx); err != nil {
+-			return err
+-		}
+-		pending := len(w.draining)
+-		done := pending == 0
+-		if last != nil && !done {
+-			found := false
+-			var cancel bulkReadCancellation
+-			for _, generation := range w.draining {
+-				if err := cancel.check(ctx); err != nil {
+-					w.mu.RUnlock()
+-					return err
+-				}
+-				if generation == last {
+-					found = true
+-					break
+-				}
+-			}
+-			done = !found
+-		}
+-		w.mu.RUnlock()
+-		if done {
+-			return nil
+-		}
+-		if pending == lastPending {
+-			stalls++
+-		} else {
+-			stalls = 0
+-		}
+-		lastPending = pending
+-		if stalls > 2000 {
+-			if err := w.LastErr(); err != nil {
+-				return err
+-			}
+-			// Another drain may still be applying a claimed generation:
+-			// without an apply error, its absence is not completion.
+-			stalls = 0
+-		}
+-		observeWriteAdmissionWait(w, ctx)
+-		if noncancellable {
+-			time.Sleep(time.Millisecond)
+-			continue
+-		}
+-		timer := time.NewTimer(time.Millisecond)
+-		select {
+-		case <-timer.C:
+-		case <-ctx.Done():
+-			timer.Stop()
+-			return ctx.Err()
+-		}
+-	}
++	return w.queue.Flush(ctx, dispatch, frontier)
+@@ -1314,5 +947 @@ func (w *WriteBehindBuffer) flushContext(ctx context.Context, dispatch, frontier
+-func (w *WriteBehindBuffer) LastErr() error {
+-	w.errMu.Lock()
+-	defer w.errMu.Unlock()
+-	return w.lastErr
+-}
++func (w *WriteBehindBuffer) LastErr() error { return w.queue.LastErr() }
+@@ -1320,5 +949,2 @@ func (w *WriteBehindBuffer) LastErr() error {
+-// Close stops the background flusher and joins its actual return; every
+-// caller joins the same stop. Callers must Flush first to drain.
+-func (w *WriteBehindBuffer) Close() {
+-	<-w.work.BeginStop(nil)
+-}
++// Close stops and joins the worker. Callers must Flush first to drain.
++func (w *WriteBehindBuffer) Close() { w.queue.Close() }
+@@ -1584,5 +1210,5 @@ func (w *WriteBehindBuffer) liveBuffers() []*CommitBuffer {
+-	buffers := make([]*CommitBuffer, 0, len(w.draining)+1)
+-	buffers = append(buffers, w.active)
+-	for i := len(w.draining) - 1; i >= 0; i-- {
+-		if !w.draining[i].IsApplied() {
+-			buffers = append(buffers, w.draining[i])
++	buffers := make([]*CommitBuffer, 0, len(w.queue.DrainingLocked())+1)
++	buffers = append(buffers, w.queue.ActiveLocked())
++	for i := len(w.queue.DrainingLocked()) - 1; i >= 0; i-- {
++		if !w.queue.DrainingLocked()[i].IsApplied() {
++			buffers = append(buffers, w.queue.DrainingLocked()[i])
+@@ -1707,2 +1333,2 @@ func (w *WriteBehindBuffer) PendingOps() int {
+-	total := w.opCount
+-	for _, buf := range w.draining {
++	total := w.queue.ActiveOpsLocked()
++	for _, buf := range w.queue.DrainingLocked() {
+@@ -1716,17 +1342,2 @@ func (w *WriteBehindBuffer) PendingOps() int {
+-// TargetSize returns the adaptive size threshold that rotates the active
+-// generation: measured drain throughput × interval, clamped to the
+-// configured maximum. It equals the effective cap until the first
+-// successful apply.
+-func (w *WriteBehindBuffer) TargetSize() int {
+-	w.mu.RLock()
+-	defer w.mu.RUnlock()
+-	return w.targetSizeLocked()
+-}
+-
+-// DrainOpsPerSecond returns the EWMA drain throughput in operations per
+-// second; zero until the first successful apply.
+-func (w *WriteBehindBuffer) DrainOpsPerSecond() float64 {
+-	w.mu.RLock()
+-	defer w.mu.RUnlock()
+-	return w.drainRate
+-}
++// TargetSize returns the current generation rotation threshold.
++func (w *WriteBehindBuffer) TargetSize() int { return w.queue.TargetSize() }
+@@ -1734,8 +1345,2 @@ func (w *WriteBehindBuffer) DrainOpsPerSecond() float64 {
+-// CurrentInterval returns the adaptive rotation delay: the EWMA measured
+-// drain latency, clamped to [minDelay, maxDelay]. It equals the configured
+-// interval until the first successful apply.
+-func (w *WriteBehindBuffer) CurrentInterval() time.Duration {
+-	w.mu.RLock()
+-	defer w.mu.RUnlock()
+-	return w.curInterval
+-}
++// DrainOpsPerSecond returns the measured drain throughput.
++func (w *WriteBehindBuffer) DrainOpsPerSecond() float64 { return w.queue.DrainOpsPerSecond() }
+@@ -1743,7 +1348,2 @@ func (w *WriteBehindBuffer) CurrentInterval() time.Duration {
+-// SetWarn installs the sizing-mismatch reporter. The engine wires it to its
+-// logger at construction; the callback runs outside the buffer lock.
+-func (w *WriteBehindBuffer) SetWarn(warn func(string)) {
+-	w.mu.Lock()
+-	w.warn = warn
+-	w.mu.Unlock()
+-}
++// CurrentInterval returns the current generation rotation delay.
++func (w *WriteBehindBuffer) CurrentInterval() time.Duration { return w.queue.CurrentInterval() }
+@@ -1751,42 +1351,2 @@ func (w *WriteBehindBuffer) SetWarn(warn func(string)) {
+-// sizingWarningLocked reports a configuration whose relationship with the
+-// measured throughput changed since the last drain: 1 when the manual max
+-// binds (natural interval size exceeds it, so the size rotation effectively
+-// shortens the delay), 2 when it never binds (it has no sizing effect),
+-// 3 when the adaptive delay is pinned at its bound because the measured
+-// drain latency keeps exceeding it. Returns "" when there is nothing new to
+-// say. Caller holds w.mu.
+-func (w *WriteBehindBuffer) sizingWarningLocked() string {
+-	if w.drainRate <= 0 {
+-		return ""
+-	}
+-	natural := int(w.drainRate * w.curInterval.Seconds())
+-	state := 0
+-	switch {
+-	case w.maxOps > 0 && natural > w.maxOps:
+-		state = 1
+-	case w.maxOps > 0 && natural < w.maxOps/4:
+-		state = 2
+-	case w.drainDur > w.maxDelay:
+-		state = 3
+-	}
+-	if state == w.warnState {
+-		return ""
+-	}
+-	w.warnState = state
+-	switch state {
+-	case 1:
+-		effectiveDelay := w.curInterval.Seconds() * float64(w.maxOps) / float64(natural)
+-		return fmt.Sprintf(
+-			"write-behind sizing: fixed max %d ops binds at ~%d ops per flush interval (%v); effective flush delay ~%.1fms — a smaller max increases flush frequency and per-flush overhead",
+-			w.maxOps, natural, w.curInterval, effectiveDelay*1000)
+-	case 2:
+-		return fmt.Sprintf(
+-			"write-behind sizing: fixed max %d ops never binds at ~%d ops per flush interval (%v); the configured max currently has no sizing effect",
+-			w.maxOps, natural, w.curInterval)
+-	case 3:
+-		return fmt.Sprintf(
+-			"write-behind flush delay pinned at %v: measured drain latency %v exceeds the bound; the flusher cannot keep up with the write rate",
+-			w.maxDelay, w.drainDur)
+-	}
+-	return ""
+-}
++// SetWarn installs the sizing-mismatch reporter.
++func (w *WriteBehindBuffer) SetWarn(warn func(string)) { w.queue.SetWarn(warn) }
+diff --git a/pkg/storage/commit_buffer_node_recreate_test.go b/pkg/storage/commit_buffer_node_recreate_test.go
+index 215846bf052bb9f44fe5aed86bde62371dbcc727..1ab720f70da60b1c4a503d727e1e3f26ed87197c 100644
+--- a/pkg/storage/commit_buffer_node_recreate_test.go
++++ b/pkg/storage/commit_buffer_node_recreate_test.go
+@@ -31 +31 @@ func TestCommitBuffer_NodeRecreationSupersedesDeletion(t *testing.T) {
+-			buffer := &WriteBehindBuffer{active: generation}
++			buffer := newOverlayTestBuffer(generation)
+@@ -72 +72 @@ func TestCommitBuffer_NodeFinalDeletionStillWins(t *testing.T) {
+-			buffer := &WriteBehindBuffer{active: generation}
++			buffer := newOverlayTestBuffer(generation)
+diff --git a/pkg/storage/commit_buffer_noncancellable_wait_test.go b/pkg/storage/commit_buffer_noncancellable_wait_test.go
+index 88b2d3d7aee518207215773a5420747e00e032d0..8d39deaf9b6f4dd20fe83388b194f0d403dedb12 100644
+--- a/pkg/storage/commit_buffer_noncancellable_wait_test.go
++++ b/pkg/storage/commit_buffer_noncancellable_wait_test.go
+@@ -17 +17 @@ func claimedFlushWaitFixture() (*WriteBehindBuffer, *CommitBuffer) {
+-	return &WriteBehindBuffer{active: newCommitBuffer(), draining: []*CommitBuffer{generation}, flushCh: make(chan struct{}, 1)}, generation
++	return newOverlayTestBuffer(newCommitBuffer(), generation), generation
+@@ -40 +40 @@ func TestFlushNoncancellableWaitAllocationParity(t *testing.T) {
+-			require.Empty(t, w.draining)
++			require.Empty(t, w.queue.DrainingLocked())
+@@ -86 +86 @@ func TestFlushClaimedWaitCancellationKeepsReplayOwnership(t *testing.T) {
+-			require.Equal(t, []*CommitBuffer{g}, w.draining)
++			require.Equal(t, []*CommitBuffer{g}, w.queue.DrainingLocked())
+diff --git a/pkg/storage/commit_buffer_read_epoch.go b/pkg/storage/commit_buffer_read_epoch.go
+index 4e6bf74a5262093386534983d2de7ff3e017d759..d85061b7b69d9044de0ec286e632ef5ea194eb50 100644
+--- a/pkg/storage/commit_buffer_read_epoch.go
++++ b/pkg/storage/commit_buffer_read_epoch.go
+@@ -49,2 +49,2 @@ func (w *WriteBehindBuffer) markReadScopeLocked(id string) {
+-	if w.active.readScopes == nil {
+-		w.active.readScopes = make(map[string]struct{})
++	if w.queue.ActiveLocked().readScopes == nil {
++		w.queue.ActiveLocked().readScopes = make(map[string]struct{})
+@@ -52 +52 @@ func (w *WriteBehindBuffer) markReadScopeLocked(id string) {
+-	if _, seen := w.active.readScopes[scope]; seen {
++	if _, seen := w.queue.ActiveLocked().readScopes[scope]; seen {
+@@ -55 +55 @@ func (w *WriteBehindBuffer) markReadScopeLocked(id string) {
+-	w.active.readScopes[scope] = struct{}{}
++	w.queue.ActiveLocked().readScopes[scope] = struct{}{}
+diff --git a/pkg/storage/commit_buffer_test.go b/pkg/storage/commit_buffer_test.go
+index 3b22fb109610638bedcb7eac39930becb71b334b..fb79f7ecda3d4fe7f9afa2d3cf041229f8d13874 100644
+--- a/pkg/storage/commit_buffer_test.go
++++ b/pkg/storage/commit_buffer_test.go
+@@ -146 +146 @@ func TestWriteBehindBuffer_AdaptiveTargetTracksDrainRate(t *testing.T) {
+-	require.GreaterOrEqual(t, target, minAdaptiveOps)
++	require.GreaterOrEqual(t, target, 1000)
+@@ -173,5 +173 @@ func TestWriteBehindBuffer_AutoDefaultsUseResearchedCaps(t *testing.T) {
+-	buf.mu.RLock()
+-	effectiveMax := buf.effectiveMaxLocked()
+-	buf.mu.RUnlock()
+-	require.Equal(t, defaultWriteBehindMaxOps, effectiveMax)
+-	require.Equal(t, 100_000, defaultWriteBehindMaxOps)
++	require.Equal(t, 100_000, buf.TargetSize())
+@@ -461,0 +458,7 @@ func (k BufferedOpKind) String() string {
++
++// newOverlayTestBuffer supplies fixed generations without starting background replay.
++func newOverlayTestBuffer(active *CommitBuffer, sealed ...*CommitBuffer) *WriteBehindBuffer {
++	w := &WriteBehindBuffer{}
++	w.initQueue(active, sealed, time.Hour, 0)
++	return w
++}
+diff --git a/pkg/storage/commit_buffer_typed_visibility_test.go b/pkg/storage/commit_buffer_typed_visibility_test.go
+index 825507cd0fff250cdbd4dcebc609f04532d55a65..2f13534666b5c0a1d86e5e3e952ef14dc2d64f27 100644
+--- a/pkg/storage/commit_buffer_typed_visibility_test.go
++++ b/pkg/storage/commit_buffer_typed_visibility_test.go
+@@ -183 +183 @@ func TestCommitBuffer_TypedIdentityRevivesOnlyMatchingKind(t *testing.T) {
+-			w := &WriteBehindBuffer{active: generation}
++			w := newOverlayTestBuffer(generation)
+@@ -229 +229 @@ func TestWriteBehindBuffer_AppliedTypedStateRemainsUntilRetirement(t *testing.T)
+-	w := &WriteBehindBuffer{active: newCommitBuffer(), draining: []*CommitBuffer{old}}
++	w := newOverlayTestBuffer(newCommitBuffer(), old)
+@@ -260 +260 @@ func TestWriteBehindBuffer_NewestEdgeBodyControlsTypeAndEndpoints(t *testing.T)
+-	w := &WriteBehindBuffer{active: active, draining: []*CommitBuffer{old}}
++	w := newOverlayTestBuffer(active, old)
+@@ -272 +272 @@ func TestWriteBehindBuffer_EndpointDirectionChange(t *testing.T) {
+-	assertBufferedEndpointMove(t, &WriteBehindBuffer{active: active}, before, after)
++	assertBufferedEndpointMove(t, newOverlayTestBuffer(active), before, after)
+diff --git a/pkg/storage/commit_buffer_visibility.go b/pkg/storage/commit_buffer_visibility.go
+index 0c6b2c3601e8302a89898ad8556492eb983c5cf3..73a68e81df4d7f64088ccf74530552d5543239d9 100644
+--- a/pkg/storage/commit_buffer_visibility.go
++++ b/pkg/storage/commit_buffer_visibility.go
+@@ -172 +172 @@ func (w *WriteBehindBuffer) entityStateLocked(kind bufferedEntityKind, id string
+-	state := w.active.entityState(kind, id)
++	state := w.queue.ActiveLocked().entityState(kind, id)
+@@ -174,2 +174,2 @@ func (w *WriteBehindBuffer) entityStateLocked(kind bufferedEntityKind, id string
+-		for i := len(w.draining) - 1; i >= 0; i-- {
+-			state = w.draining[i].entityState(kind, id)
++		for i := len(w.queue.DrainingLocked()) - 1; i >= 0; i-- {
++			state = w.queue.DrainingLocked()[i].entityState(kind, id)
+@@ -234,3 +234,3 @@ func (w *WriteBehindBuffer) visitEntityOverlayLocked(ctx context.Context, kind b
+-	collect(w.active)
+-	for i := len(w.draining) - 1; i >= 0 && cancelErr == nil; i-- {
+-		collect(w.draining[i])
++	collect(w.queue.ActiveLocked())
++	for i := len(w.queue.DrainingLocked()) - 1; i >= 0 && cancelErr == nil; i-- {
++		collect(w.queue.DrainingLocked()[i])
+diff --git a/pkg/storage/commit_overlay_admission_bench_test.go b/pkg/storage/commit_overlay_admission_bench_test.go
+index 6361a709fe4bf87cfd5848a3594bd6973ba21e49..6f4a99fbc2108c1fd7437ee6f6637455a97252cf 100644
+--- a/pkg/storage/commit_overlay_admission_bench_test.go
++++ b/pkg/storage/commit_overlay_admission_bench_test.go
+@@ -108 +108 @@ func BenchmarkPublicBufferedEntityCommitPreparation(b *testing.B) {
+-			acknowledgments := len(engine.writeBehind.active.commits)
++			acknowledgments := len(engine.writeBehind.queue.ActiveLocked().commits)
+@@ -110,2 +110,2 @@ func BenchmarkPublicBufferedEntityCommitPreparation(b *testing.B) {
+-			rawOrder := len(engine.writeBehind.active.order)
+-			for _, commit := range engine.writeBehind.active.commits {
++			rawOrder := len(engine.writeBehind.queue.ActiveLocked().order)
++			for _, commit := range engine.writeBehind.queue.ActiveLocked().commits {
+@@ -114 +114 @@ func BenchmarkPublicBufferedEntityCommitPreparation(b *testing.B) {
+-			for _, generation := range engine.writeBehind.draining {
++			for _, generation := range engine.writeBehind.queue.DrainingLocked() {
+diff --git a/pkg/storage/constraint_creation_values_test.go b/pkg/storage/constraint_creation_values_test.go
+index dfe4957be5ba7315324e922e1c1a1740de586c9a..6c60bc25f9df2787e9bd7ca6fcbc6ae022db88c7 100644
+--- a/pkg/storage/constraint_creation_values_test.go
++++ b/pkg/storage/constraint_creation_values_test.go
+@@ -49 +49 @@ func TestUniqueConstraintCachePrecisionAndPendingCandidates(t *testing.T) {
+-	view := pendingWriteView{index: index, owner: &WriteBehindBuffer{active: buffer}}
++	view := pendingWriteView{index: index, owner: newOverlayTestBuffer(buffer)}
+@@ -223 +223 @@ func TestUniqueConstraintPendingNamespaceAndOrdinaryKeys(t *testing.T) {
+-	view := pendingWriteView{index: index, owner: &WriteBehindBuffer{active: buffer}, namespace: "tenant"}
++	view := pendingWriteView{index: index, owner: newOverlayTestBuffer(buffer), namespace: "tenant"}
+diff --git a/pkg/storage/export_adjacency_gap_probe_test.go b/pkg/storage/export_adjacency_gap_probe_test.go
+index a4bf52694f7d82aaf6aa1836ab262aff75ffef81..93cc146e5e912365e447c19cc50c1f8a03b0deb7 100644
+--- a/pkg/storage/export_adjacency_gap_probe_test.go
++++ b/pkg/storage/export_adjacency_gap_probe_test.go
+@@ -22,2 +22,2 @@ func (b *BadgerEngine) GapProbeAcrossReplay(t *testing.T, run func() (int64, err
+-	if len(b.writeBehind.draining) > 0 {
+-		frontier = b.writeBehind.draining[len(b.writeBehind.draining)-1]
++	if len(b.writeBehind.queue.DrainingLocked()) > 0 {
++		frontier = b.writeBehind.queue.DrainingLocked()[len(b.writeBehind.queue.DrainingLocked())-1]
+diff --git a/pkg/storage/flush_buffer_admission_cancellation_test.go b/pkg/storage/flush_buffer_admission_cancellation_test.go
+index 64fee60b5e07c3b675a57600bef68175b59d6a9e..8e0efaa5247c5ca53c0f2320b6a276bf6bf6808f 100644
+--- a/pkg/storage/flush_buffer_admission_cancellation_test.go
++++ b/pkg/storage/flush_buffer_admission_cancellation_test.go
+@@ -47,3 +47,3 @@ func TestFlushWriteBehindCancellationBeforeRotationAdmission(t *testing.T) {
+-	active := b.writeBehind.active
+-	pending := b.writeBehind.opCount
+-	draining := len(b.writeBehind.draining)
++	active := b.writeBehind.queue.ActiveLocked()
++	pending := b.writeBehind.queue.ActiveOpsLocked()
++	draining := len(b.writeBehind.queue.DrainingLocked())
+@@ -74,3 +74,3 @@ func TestFlushWriteBehindCancellationBeforeRotationAdmission(t *testing.T) {
+-		assert.Same(t, active, b.writeBehind.active, "cancellation before admission must not rotate accepted payload")
+-		assert.Equal(t, pending, b.writeBehind.opCount)
+-		assert.Equal(t, draining, len(b.writeBehind.draining))
++		assert.Same(t, active, b.writeBehind.queue.ActiveLocked(), "cancellation before admission must not rotate accepted payload")
++		assert.Equal(t, pending, b.writeBehind.queue.ActiveOpsLocked())
++		assert.Equal(t, draining, len(b.writeBehind.queue.DrainingLocked()))
+@@ -146,2 +146,2 @@ func TestFlushWriteBehindCancellationAfterRotationKeepsReplayOwner(t *testing.T)
+-	require.Len(t, b.writeBehind.draining, 1)
+-	generation = b.writeBehind.draining[0]
++	require.Len(t, b.writeBehind.queue.DrainingLocked(), 1)
++	generation = b.writeBehind.queue.DrainingLocked()[0]
+@@ -186,3 +186,3 @@ func TestRotationCaptureCancellationLeavesOwnershipUnchanged(t *testing.T) {
+-	active := w.active
+-	oldDraining := len(w.draining)
+-	oldOps := w.opCount
++	active := w.queue.ActiveLocked()
++	oldDraining := len(w.queue.DrainingLocked())
++	oldOps := w.queue.ActiveOpsLocked()
+@@ -195,3 +195,3 @@ func TestRotationCaptureCancellationLeavesOwnershipUnchanged(t *testing.T) {
+-	require.Same(t, active, w.active)
+-	require.Len(t, w.draining, oldDraining)
+-	require.Equal(t, oldOps, w.opCount)
++	require.Same(t, active, w.queue.ActiveLocked())
++	require.Len(t, w.queue.DrainingLocked(), oldDraining)
++	require.Equal(t, oldOps, w.queue.ActiveOpsLocked())
+diff --git a/pkg/storage/hbdb_writebehind_test.go b/pkg/storage/hbdb_writebehind_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..c34e749db71ae198f78877076e7fbb11d069b75e
+--- /dev/null
++++ b/pkg/storage/hbdb_writebehind_test.go
+@@ -0,0 +1,175 @@
++package storage
++
++import (
++	"bufio"
++	"bytes"
++	"context"
++	"fmt"
++	"io"
++	"os"
++	"os/exec"
++	"testing"
++	"time"
++
++	"github.com/dgraph-io/badger/v4"
++	"github.com/stretchr/testify/require"
++)
++
++const writeBehindCrashDir = "NORNIC_HBDB_WRITEBEHIND_CRASH_DIR"
++
++func TestHBDBWriteBehindCrash(t *testing.T) {
++	const id NodeID = "test:write-behind-kill"
++	if dir := os.Getenv(writeBehindCrashDir); dir != "" {
++		engine := newWriteBehindTestEngine(t, time.Hour, writeBehindTestOptions{
++			dataDir: dir, wal: true,
++		})
++		ctx := t.Context()
++		for version := int64(1); version <= 3; version++ {
++			tx := bufferedWrite(t, engine, func(tx *BadgerTransaction) error {
++				if version == 1 {
++					_, err := tx.CreateNode(ctx, &Node{ID: id, Labels: []string{"Crash"}, Properties: map[string]any{"v": version}})
++					return err
++				}
++				node, err := tx.GetNode(ctx, id)
++				if err != nil {
++					return err
++				}
++				before := CopyNode(node)
++				node.Properties["v"] = version
++				return tx.UpdateGraphNode(ctx, NodeUpdateRequest{Before: before, After: node, Policy: ClientNodeEdits})
++			})
++			require.True(t, tx.AcknowledgedBuffered())
++			got, err := engine.GetNode(ctx, id)
++			require.NoError(t, err)
++			require.EqualValues(t, version, got.Properties["v"])
++		}
++		// Prove the writes are in the overlay and journal when the child is
++		// killed. Use the actual ACK policy without an extra sync or Close.
++		require.Positive(t, engine.writeBehind.PendingOps())
++		require.NoError(t, engine.db.View(func(txn *badger.Txn) error {
++			options := badger.DefaultIteratorOptions
++			options.PrefetchValues = false
++			it := txn.NewIterator(options)
++			defer it.Close()
++			prefix := []byte{prefixNode}
++			it.Seek(prefix)
++			require.False(t, it.ValidForPrefix(prefix), "the child already materialized its acknowledged node")
++			return nil
++		}))
++		fmt.Println("ACK write-behind 3")
++		_, _ = io.Copy(io.Discard, os.Stdin)
++		t.Fatal("parent stopped the child without killing it")
++	}
++	dir := t.TempDir()
++	childBin := os.Getenv("NORNIC_HBDB_WRITEBEHIND_CHILD_BIN")
++	if childBin == "" {
++		childBin = os.Args[0]
++	}
++	child := exec.CommandContext(t.Context(), childBin, "-test.run=^TestHBDBWriteBehindCrash$")
++	child.Env = append(os.Environ(), writeBehindCrashDir+"="+dir)
++	var stderr bytes.Buffer
++	child.Stderr = &stderr
++	stdout, err := child.StdoutPipe()
++	require.NoError(t, err)
++	_, err = child.StdinPipe() // Hold the child at the acknowledgement boundary.
++	require.NoError(t, err)
++	require.NoError(t, child.Start())
++	t.Cleanup(func() {
++		_ = child.Process.Kill()
++		_ = child.Wait()
++	})
++	ack := make(chan bool, 1)
++	var childOutput bytes.Buffer
++	go func() {
++		scanner := bufio.NewScanner(stdout)
++		for scanner.Scan() {
++			if scanner.Text() == "ACK write-behind 3" {
++				ack <- true
++				return
++			}
++			fmt.Fprintln(&childOutput, scanner.Text())
++		}
++		ack <- false
++	}()
++	select {
++	case ready := <-ack:
++		if !ready {
++			_ = child.Wait()
++			t.Fatalf("child exited before acknowledging pending writes:\n%s%s", childOutput.String(), stderr.String())
++		}
++	case <-time.After(30 * time.Second):
++		t.Fatal("child did not reach the acknowledgement boundary")
++	}
++	require.NoError(t, child.Process.Kill())
++	require.Error(t, child.Wait())
++	engine := newWriteBehindTestEngine(t, time.Hour, writeBehindTestOptions{dataDir: dir, wal: true})
++	n, err := RecoverBufferedCommitsAtOpen(engine, engine.bufferedCommitWAL)
++	require.NoError(t, err)
++	require.Equal(t, 3, n)
++	node, err := engine.GetStoredNode(t.Context(), id)
++	require.NoError(t, err)
++	require.EqualValues(t, 3, node.Properties["v"])
++	count, err := engine.NodeCountByLabelInNamespace(t.Context(), "test", "Crash")
++	require.NoError(t, err)
++	require.EqualValues(t, 1, count)
++	n, err = RecoverBufferedCommitsAtOpen(engine, engine.bufferedCommitWAL)
++	require.NoError(t, err)
++	require.Zero(t, n, "reopening the WAL again must not duplicate replay")
++}
++
++func BenchmarkHBDBWriteBehindReadWrite(b *testing.B) {
++	const id NodeID = "test:write-behind-benchmark"
++	for _, mixed := range []bool{false, true} {
++		name := "pending-read"
++		if mixed {
++			name = "mixed-7-reads-1-write"
++		}
++		b.Run(name, func(b *testing.B) {
++			engine := newWriteBehindTestEngine(b, time.Hour, writeBehindTestOptions{manualDrain: true, wal: true})
++			ctx := context.Background()
++			bufferedCreate(b, engine, &Node{ID: id, Labels: []string{"Bench"}, Properties: map[string]any{"v": int64(0)}})
++			require.Positive(b, engine.writeBehind.PendingOps())
++			read := func(want int64) {
++				got, err := engine.GetNode(ctx, id)
++				if err != nil || got.Properties["v"] != want {
++					b.Fatalf("read after ACK version %d: %v, %v", want, got, err)
++				}
++			}
++			update := func(version int64) {
++				tx := bufferedWrite(b, engine, func(tx *BadgerTransaction) error {
++					node, err := tx.GetNode(ctx, id)
++					if err != nil {
++						return err
++					}
++					before := CopyNode(node)
++					node.Properties["v"] = version
++					return tx.UpdateGraphNode(ctx, NodeUpdateRequest{Before: before, After: node, Policy: ClientNodeEdits})
++				})
++				if !tx.AcknowledgedBuffered() {
++					b.Fatal("update bypassed write-behind")
++				}
++			}
++			b.ReportAllocs()
++			b.ResetTimer()
++			version := int64(0)
++			for i := 0; i < b.N; i++ {
++				if mixed && i%8 == 0 {
++					version++
++					update(version)
++					if version%64 == 0 {
++						if err := engine.FlushWriteBehind(ctx); err != nil {
++							b.Fatal(err)
++						}
++					}
++				} else {
++					read(version)
++				}
++			}
++			b.StopTimer()
++			require.NoError(b, engine.FlushWriteBehind(ctx))
++			node, err := engine.GetStoredNode(ctx, id)
++			require.NoError(b, err)
++			require.EqualValues(b, version, node.Properties["v"])
++		})
++	}
++}
+diff --git a/pkg/storage/historical_read_test.go b/pkg/storage/historical_read_test.go
+index eb5349267bf65712bd452930854b325bee47af07..386ce126dd5f3ca63e5908b5e08e830edb672a20 100644
+--- a/pkg/storage/historical_read_test.go
++++ b/pkg/storage/historical_read_test.go
+@@ -627 +627 @@ func TestHistoricalReadBufferedProjectionAtCommitSequence(t *testing.T) {
+-		commits := engine.writeBehind.active.commits
++		commits := engine.writeBehind.queue.ActiveLocked().commits
+diff --git a/pkg/storage/index_nonnil_candidates_test.go b/pkg/storage/index_nonnil_candidates_test.go
+index aaf6af03c4ce4ddd6908cd68da61e48076a4f83d..0c3806f723f5eecc2fd050bffc09fc334eef8ff0 100644
+--- a/pkg/storage/index_nonnil_candidates_test.go
++++ b/pkg/storage/index_nonnil_candidates_test.go
+@@ -26 +26 @@ func TestPropertyIndexNonNilMembershipTransitions(t *testing.T) {
+-				w = &WriteBehindBuffer{active: newCommitBuffer()}
++				w = newOverlayTestBuffer(newCommitBuffer())
+diff --git a/pkg/storage/index_order_snapshot_test.go b/pkg/storage/index_order_snapshot_test.go
+index d13445f5aad7b6f1624b0e413cecda65d97ed936..2e552d3ad64f88ac07ed176835ae529c3288d143 100644
+--- a/pkg/storage/index_order_snapshot_test.go
++++ b/pkg/storage/index_order_snapshot_test.go
+@@ -28 +28 @@ func BenchmarkOrderedIndexSnapshot(b *testing.B) {
+-			w := &WriteBehindBuffer{active: newCommitBuffer()}
++			w := newOverlayTestBuffer(newCommitBuffer())
+@@ -30 +30 @@ func BenchmarkOrderedIndexSnapshot(b *testing.B) {
+-				w.active.addNode(&Node{ID: NodeID(fmt.Sprintf("nornic:p%d", i)), Labels: []string{"Item"}, Properties: map[string]interface{}{"rank": int64(i % 64)}})
++				w.queue.ActiveLocked().addNode(&Node{ID: NodeID(fmt.Sprintf("nornic:p%d", i)), Labels: []string{"Item"}, Properties: map[string]interface{}{"rank": int64(i % 64)}})
+@@ -87 +87 @@ func TestOrderedIndexSnapshotMergesPendingMutations(t *testing.T) {
+-	w := &WriteBehindBuffer{active: newCommitBuffer()}
++	w := newOverlayTestBuffer(newCommitBuffer())
+@@ -134 +134 @@ func TestOrderedIndexSnapshotConservativeMixedBounds(t *testing.T) {
+-	w := &WriteBehindBuffer{active: newCommitBuffer()}
++	w := newOverlayTestBuffer(newCommitBuffer())
+@@ -154 +154 @@ func TestOrderedIndexSnapshotCallbacksReleaseEveryLease(t *testing.T) {
+-	w := &WriteBehindBuffer{active: newCommitBuffer()}
++	w := newOverlayTestBuffer(newCommitBuffer())
+@@ -186 +186 @@ func TestOrderedIndexSnapshotCancellationAndRetry(t *testing.T) {
+-	w := &WriteBehindBuffer{active: newCommitBuffer()}
++	w := newOverlayTestBuffer(newCommitBuffer())
+@@ -188 +188 @@ func TestOrderedIndexSnapshotCancellationAndRetry(t *testing.T) {
+-		w.active.addNode(&Node{ID: NodeID(fmt.Sprintf("test:n%04d", i)), Labels: []string{"Item"}, Properties: map[string]interface{}{"rank": int64(i % 64)}})
++		w.queue.ActiveLocked().addNode(&Node{ID: NodeID(fmt.Sprintf("test:n%04d", i)), Labels: []string{"Item"}, Properties: map[string]interface{}{"rank": int64(i % 64)}})
+@@ -212 +212 @@ func TestOrderedIndexSnapshotEmptyViewKeepsSourceLease(t *testing.T) {
+-			w := &WriteBehindBuffer{active: newCommitBuffer()}
++			w := newOverlayTestBuffer(newCommitBuffer())
+@@ -219 +219 @@ func TestOrderedIndexSnapshotEmptyViewKeepsSourceLease(t *testing.T) {
+-				w.active.addNode(node)
++				w.queue.ActiveLocked().addNode(node)
+@@ -262 +262 @@ func TestOrderedIndexSnapshotCanceledPendingWaiter(t *testing.T) {
+-	w := &WriteBehindBuffer{active: newCommitBuffer()}
++	w := newOverlayTestBuffer(newCommitBuffer())
+diff --git a/pkg/storage/label_stats_context_test.go b/pkg/storage/label_stats_context_test.go
+index cdecb2b3f20b1beb7e6a5fff1319079dad969748..8f044cae10a999790fd8bd9b047e6ca3ebab6fe0 100644
+--- a/pkg/storage/label_stats_context_test.go
++++ b/pkg/storage/label_stats_context_test.go
+@@ -87 +87 @@ func TestCountNodesWithLabelCanceledMetadataAdmission(t *testing.T) {
+-				require.False(t, engine.writeBehind.active.countsApplied.Load(), "buffer must still own the acknowledged counts")
++				require.False(t, engine.writeBehind.queue.ActiveLocked().countsApplied.Load(), "buffer must still own the acknowledged counts")
+@@ -89 +89 @@ func TestCountNodesWithLabelCanceledMetadataAdmission(t *testing.T) {
+-				for _, commit := range engine.writeBehind.active.commits {
++				for _, commit := range engine.writeBehind.queue.ActiveLocked().commits {
+diff --git a/pkg/storage/overlay_visibility.go b/pkg/storage/overlay_visibility.go
+index f55847fa0e14cdea960adeaaa2b545e3f61c03dd..83429b2eb46f8e9b0a4a3400408b94c6ee40d226 100644
+--- a/pkg/storage/overlay_visibility.go
++++ b/pkg/storage/overlay_visibility.go
+@@ -160,2 +160,2 @@ func (w *WriteBehindBuffer) commitsAfterBegin(ctx context.Context, begin *transa
+-	for generation := -1; generation < len(w.draining); generation++ {
+-		buf := w.active
++	for generation := -1; generation < len(w.queue.DrainingLocked()); generation++ {
++		buf := w.queue.ActiveLocked()
+@@ -163 +163 @@ func (w *WriteBehindBuffer) commitsAfterBegin(ctx context.Context, begin *transa
+-			buf = w.draining[generation]
++			buf = w.queue.DrainingLocked()[generation]
+diff --git a/pkg/storage/pending_admission_public_control_test.go b/pkg/storage/pending_admission_public_control_test.go
+index 4fcac903be691b18ada0ca373f59f68f74c70c89..b0b7be5081b6b76b2a8d2d4773e09788746680d5 100644
+--- a/pkg/storage/pending_admission_public_control_test.go
++++ b/pkg/storage/pending_admission_public_control_test.go
+@@ -187 +187 @@ func TestPendingTrackingCancellationPublishesAtomically(t *testing.T) {
+-				w := &WriteBehindBuffer{active: newCommitBuffer()}
++				w := newOverlayTestBuffer(newCommitBuffer())
+@@ -189 +189 @@ func TestPendingTrackingCancellationPublishesAtomically(t *testing.T) {
+-					w.active.addNode(&Node{ID: NodeID(fmt.Sprint(i)), Labels: []string{"Tuple"}, Properties: map[string]interface{}{"a": int64(i), "b": int64(i), "unchanged": int64(i)}})
++					w.queue.ActiveLocked().addNode(&Node{ID: NodeID(fmt.Sprint(i)), Labels: []string{"Tuple"}, Properties: map[string]interface{}{"a": int64(i), "b": int64(i), "unchanged": int64(i)}})
+diff --git a/pkg/storage/pr1655_begin_presence_lifetime_test.go b/pkg/storage/pr1655_begin_presence_lifetime_test.go
+index 3920ee74d217142a2aea0e79818ede16befa0aed..3bcfe8af29f18a56e4803d4fef99966f79d5d1df 100644
+--- a/pkg/storage/pr1655_begin_presence_lifetime_test.go
++++ b/pkg/storage/pr1655_begin_presence_lifetime_test.go
+@@ -164 +164 @@ func TestPR1655BeginPresenceImplicitAdvanceReplacesPins(t *testing.T) {
+-	newGeneration := engine.writeBehind.active
++	newGeneration := engine.writeBehind.queue.ActiveLocked()
+@@ -198 +198 @@ func TestPR1655BeginPresenceDoesNotRetainFutureGenerations(t *testing.T) {
+-		future := engine.writeBehind.active
++		future := engine.writeBehind.queue.ActiveLocked()
+diff --git a/pkg/storage/residual_flush_admission_test.go b/pkg/storage/residual_flush_admission_test.go
+index 89d381ddec3c4a3b38ba404187ebebb2d3edc5c4..674f47e32618804df2f4826c9efd130e6853cd1c 100644
+--- a/pkg/storage/residual_flush_admission_test.go
++++ b/pkg/storage/residual_flush_admission_test.go
+@@ -49 +49 @@ func TestResidualFlushWaitCancellation(t *testing.T) {
+-	second := b.writeBehind.active
++	second := b.writeBehind.queue.ActiveLocked()
+diff --git a/pkg/storage/schema_order_group_window_revision_test.go b/pkg/storage/schema_order_group_window_revision_test.go
+index 7b6a2c4294f71c267a09e959396a573abb2a2357..08b87d7b1d1e2dd749d2892c5dd6285ba93262f8 100644
+--- a/pkg/storage/schema_order_group_window_revision_test.go
++++ b/pkg/storage/schema_order_group_window_revision_test.go
+@@ -46 +46 @@ func TestVisitPropertyIndexGroupsWindowRejectsMovedPendingPosting(t *testing.T)
+-	w := &WriteBehindBuffer{active: newCommitBuffer()}
++	w := newOverlayTestBuffer(newCommitBuffer())
+diff --git a/pkg/storage/schema_order_group_window_test.go b/pkg/storage/schema_order_group_window_test.go
+index ab4cb107eadad0d80a78d8e62ce681046e86483d..7b84bae49026d6f256bc8275f59f5cdddb6a8405 100644
+--- a/pkg/storage/schema_order_group_window_test.go
++++ b/pkg/storage/schema_order_group_window_test.go
+@@ -182 +182 @@ func TestVisitPropertyIndexGroupsWindowSnapshotsBeforeCallbacks(t *testing.T) {
+-		w := &WriteBehindBuffer{active: newCommitBuffer()}
++		w := newOverlayTestBuffer(newCommitBuffer())
+@@ -218 +218 @@ func TestVisitPropertyIndexGroupsWindowSnapshotsBeforeCallbacks(t *testing.T) {
+-		w := &WriteBehindBuffer{active: newCommitBuffer()}
++		w := newOverlayTestBuffer(newCommitBuffer())
+diff --git a/pkg/storage/schema_preparation_context_test.go b/pkg/storage/schema_preparation_context_test.go
+index b8e5c0acde405f77f0dc60d98eddc430a3eabced..9cd08447af4d92817ab7f77508e2a5a10904c735 100644
+--- a/pkg/storage/schema_preparation_context_test.go
++++ b/pkg/storage/schema_preparation_context_test.go
+@@ -38 +38 @@ func attachedPreparedSchema(t *testing.T) (*SchemaManager, *WriteBehindBuffer) {
+-	buffer := &WriteBehindBuffer{active: newCommitBuffer()}
++	buffer := newOverlayTestBuffer(newCommitBuffer())
+@@ -40 +40 @@ func attachedPreparedSchema(t *testing.T) (*SchemaManager, *WriteBehindBuffer) {
+-	buffer.active.addNode(&Node{ID: "target:one", Labels: []string{"Doc"}, Properties: map[string]interface{}{"slug": "one"}})
++	buffer.queue.ActiveLocked().addNode(&Node{ID: "target:one", Labels: []string{"Doc"}, Properties: map[string]interface{}{"slug": "one"}})
+@@ -114 +114 @@ func TestReplaceFromDefinitionAcceptedPreparationTracksPendingPairs(t *testing.T
+-	buffer := &WriteBehindBuffer{active: newCommitBuffer()}
++	buffer := newOverlayTestBuffer(newCommitBuffer())
+diff --git a/pkg/storage/schema_property_index_key_changes_test.go b/pkg/storage/schema_property_index_key_changes_test.go
+index 611201b80a8179dfe11a9a40ed5dfaa394511551..915bf4a898b0c6a8a522a3ae91aa3218facef9c6 100644
+--- a/pkg/storage/schema_property_index_key_changes_test.go
++++ b/pkg/storage/schema_property_index_key_changes_test.go
+@@ -150 +150 @@ func TestWritesAreAnsweredWhileAnOrderedReadSortsKeys(t *testing.T) {
+-				buffer := &WriteBehindBuffer{active: newCommitBuffer()}
++				buffer := newOverlayTestBuffer(newCommitBuffer())
+@@ -538 +538 @@ func TestOrderedReadsMatchANewIndexAfterRandomChanges(t *testing.T) {
+-				pending := &WriteBehindBuffer{active: newCommitBuffer()}
++				pending := newOverlayTestBuffer(newCommitBuffer())
+diff --git a/pkg/storage/transaction_begin_presence.go b/pkg/storage/transaction_begin_presence.go
+index 79a38fd0df590fba5acd6c39260db6162ab8efd9..7127259ec931a6fce95f151ca73909e51cd2752b 100644
+--- a/pkg/storage/transaction_begin_presence.go
++++ b/pkg/storage/transaction_begin_presence.go
+@@ -46,3 +46,3 @@ func (w *WriteBehindBuffer) pinTransactionBeginLocked() (*transactionBeginPresen
+-	presence := &transactionBeginPresence{buffer: w, active: w.active, listed: true}
+-	presence.commits = w.active.commits[:len(w.active.commits):len(w.active.commits)]
+-	w.active.beginPins.Add(1)
++	presence := &transactionBeginPresence{buffer: w, active: w.queue.ActiveLocked(), listed: true}
++	presence.commits = w.queue.ActiveLocked().commits[:len(w.queue.ActiveLocked().commits):len(w.queue.ActiveLocked().commits)]
++	w.queue.ActiveLocked().beginPins.Add(1)
+@@ -50,2 +50,2 @@ func (w *WriteBehindBuffer) pinTransactionBeginLocked() (*transactionBeginPresen
+-	for i := len(w.draining) - 1; i >= 0; i-- {
+-		generation := w.draining[i]
++	for i := len(w.queue.DrainingLocked()) - 1; i >= 0; i-- {
++		generation := w.queue.DrainingLocked()[i]
+diff --git a/pkg/storage/unique_index_cancellation_test.go b/pkg/storage/unique_index_cancellation_test.go
+index 3751af0d85c9bbafcdf21ccdaac49c050fe39c31..925b6c9d8d1626a4254dd6880141061d26fa6536 100644
+--- a/pkg/storage/unique_index_cancellation_test.go
++++ b/pkg/storage/unique_index_cancellation_test.go
+@@ -112 +112,2 @@ func TestUniqueIndexPendingOverlayCancellationAndRetry(t *testing.T) {
+-	pending := &WriteBehindBuffer{active: buffer, pendingIndex: index}
++	pending := newOverlayTestBuffer(buffer)
++	pending.pendingIndex = index
+diff --git a/pkg/storage/update_request_owner_test.go b/pkg/storage/update_request_owner_test.go
+index b5fabccfb674d9a1511574700c609b2e13ad4574..daafff3dc5682d33e05b6e18c5b480a19409ea4c 100644
+--- a/pkg/storage/update_request_owner_test.go
++++ b/pkg/storage/update_request_owner_test.go
+@@ -227,2 +227,2 @@ func TestAcceptedReplayCountsSurviveCallerCancellation(t *testing.T) {
+-	require.Len(t, engine.writeBehind.draining, 1)
+-	generation = engine.writeBehind.draining[0]
++	require.Len(t, engine.writeBehind.queue.DrainingLocked(), 1)
++	generation = engine.writeBehind.queue.DrainingLocked()[0]
+diff --git a/pkg/storage/write_behind_close_settle_test.go b/pkg/storage/write_behind_close_settle_test.go
+index e20f6db5890807442503e564c25d573057d1433e..b3213d50d3c85c9111fd062ddba6d343f7036189 100644
+--- a/pkg/storage/write_behind_close_settle_test.go
++++ b/pkg/storage/write_behind_close_settle_test.go
+@@ -140 +140 @@ func TestFlushSettlesGenerationAppliedOutsideTheDrain(t *testing.T) {
+-			buf := b.writeBehind.draining[len(b.writeBehind.draining)-1]
++			buf := b.writeBehind.queue.DrainingLocked()[len(b.writeBehind.queue.DrainingLocked())-1]
+diff --git a/pkg/storage/write_behind_idle_key_test.go b/pkg/storage/write_behind_idle_key_test.go
+index 26cfa9f13abf4a89b2d761fd450497821e9ecaaf..65d8895b4266dac8c78b11417667ea7ac259c6d6 100644
+--- a/pkg/storage/write_behind_idle_key_test.go
++++ b/pkg/storage/write_behind_idle_key_test.go
+@@ -24 +24 @@ func TestWriteBehind_NodeKeyAfterBufferRetirement(t *testing.T) {
+-	require.Empty(t, b.writeBehind.draining)
++	require.Empty(t, b.writeBehind.queue.DrainingLocked())
+@@ -55 +55 @@ func TestWriteBehind_IdleFilledKeyConstraints(t *testing.T) {
+-				require.Empty(t, b.writeBehind.draining)
++				require.Empty(t, b.writeBehind.queue.DrainingLocked())
+diff --git a/pkg/storage/write_behind_memory_test.go b/pkg/storage/write_behind_memory_test.go
+index 9b9d57faf2d507ff0955376ff955b2225d2cb7d3..a938ba1839702a2538883d572b05775685b202a6 100644
+--- a/pkg/storage/write_behind_memory_test.go
++++ b/pkg/storage/write_behind_memory_test.go
+@@ -56 +56 @@ func TestWriteBehind_MemoryComesDownAfterBurst(t *testing.T) {
+-		return engine.writeBehind.opCount == 0 && len(engine.writeBehind.draining) == 0
++		return engine.writeBehind.queue.ActiveOpsLocked() == 0 && len(engine.writeBehind.queue.DrainingLocked()) == 0
+@@ -63,2 +63,2 @@ func TestWriteBehind_MemoryComesDownAfterBurst(t *testing.T) {
+-	activeCommits := len(engine.writeBehind.active.commits)
+-	activeNodes := len(engine.writeBehind.active.nodes)
++	activeCommits := len(engine.writeBehind.queue.ActiveLocked().commits)
++	activeNodes := len(engine.writeBehind.queue.ActiveLocked().nodes)
+@@ -66,2 +66 @@ func TestWriteBehind_MemoryComesDownAfterBurst(t *testing.T) {
+-	draining := len(engine.writeBehind.draining)
+-	targetOps := engine.writeBehind.targetOps
++	draining := len(engine.writeBehind.queue.DrainingLocked())
+@@ -87 +86 @@ func TestWriteBehind_MemoryComesDownAfterBurst(t *testing.T) {
+-		targetOps, activeCommits, activeNodes, draining, pendingIndex == nil, settled-base)
++		engine.writeBehind.TargetSize(), activeCommits, activeNodes, draining, pendingIndex == nil, settled-base)
+diff --git a/pkg/storage/write_behind_notification_retirement_test.go b/pkg/storage/write_behind_notification_retirement_test.go
+index d8e387ae84583c6ffe5fe8325820acd7e5684310..33ce4f5a79ab7b5cd7547da466d78d01b3d9830f 100644
+--- a/pkg/storage/write_behind_notification_retirement_test.go
++++ b/pkg/storage/write_behind_notification_retirement_test.go
+@@ -116 +116 @@ func TestReplayFailedApplyKeepsGenerationForRetry(t *testing.T) {
+-	buf := b.writeBehind.draining[0]
++	buf := b.writeBehind.queue.DrainingLocked()[0]
+@@ -126 +126 @@ func TestReplayFailedApplyKeepsGenerationForRetry(t *testing.T) {
+-	retained := len(b.writeBehind.draining) == 1 && b.writeBehind.draining[0] == buf
++	retained := len(b.writeBehind.queue.DrainingLocked()) == 1 && b.writeBehind.queue.DrainingLocked()[0] == buf
+@@ -136 +136 @@ func TestReplayFailedApplyKeepsGenerationForRetry(t *testing.T) {
+-	remaining := len(b.writeBehind.draining)
++	remaining := len(b.writeBehind.queue.DrainingLocked())
+diff --git a/pkg/storage/write_behind_retired_memory_test.go b/pkg/storage/write_behind_retired_memory_test.go
+index d42de945b6b06b937916469c2f748058abf4c187..ae7f948d016be5080f17efb5fe9c053eb739dcd3 100644
+--- a/pkg/storage/write_behind_retired_memory_test.go
++++ b/pkg/storage/write_behind_retired_memory_test.go
+@@ -25 +25 @@ func TestWriteBehindBuffer_RetiredGenerationCollectible(t *testing.T) {
+-				generation := weak.Make(w.active)
++				generation := weak.Make(w.queue.ActiveLocked())

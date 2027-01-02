@@ -1,0 +1,287 @@
+package paxos
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strconv"
+	"testing"
+	"time"
+
+	hbdb "github.com/orneryd/hbdb"
+)
+
+const corpusSize = 256
+
+func cacheInputs() ([][]byte, []byte) {
+	keys := make([][]byte, corpusSize)
+	for i := range keys {
+		keys[i] = []byte(fmt.Sprintf("cache-key-%04d", i))
+	}
+	value := make([]byte, 256)
+	for i := range value {
+		value[i] = byte(i)
+	}
+	return keys, value
+}
+
+func loopbackVoters(b *testing.B) *Replica {
+	b.Helper()
+	members := make([]string, 3)
+	identities := make([]*EphemeralVoter, 3)
+	listeners := make([]*httptest.Server, 3)
+	handlers := make([]*http.ServeMux, 3)
+	addrs := make(map[string]string)
+	for i := range members {
+		identities[i] = NewEphemeralVoter()
+		members[i] = identities[i].ID()
+		handlers[i] = http.NewServeMux()
+		listeners[i] = httptest.NewUnstartedServer(handlers[i])
+		listeners[i].EnableHTTP2 = os.Getenv("HBDB_BENCH_HTTP1") == ""
+		listeners[i].StartTLS()
+		addrs[members[i]] = listeners[i].URL
+	}
+	transport, err := NewHTTPTransport(listeners[0].Client(), addrs)
+	if err != nil {
+		b.Fatal(err)
+	}
+	replicas := make([]*Replica, 3)
+	b.Cleanup(func() {
+		listeners[0].Client().CloseIdleConnections()
+		for _, server := range listeners {
+			server.Close()
+		}
+		for _, replica := range replicas {
+			if replica != nil {
+				if err := replica.Close(); err != nil {
+					b.Error(err)
+				}
+			}
+		}
+	})
+	for i := range members {
+		replicas[i], err = Open(hbdb.DefaultOptions("").WithMemTableSize(16<<20).WithLogger(nil), Config{
+			Group: "bench", Node: members[i], Members: members,
+			StorageMode: Ephemeral, EphemeralVoter: identities[i], RPCTimeout: time.Second,
+		}, transport)
+		if err != nil {
+			b.Fatal(err)
+		}
+		handler := replicas[i].PeerHandler(func(req *http.Request, peer string) bool {
+			return req.TLS != nil && addrs[peer] != ""
+		})
+		handlers[i].Handle(PeerPath, handler)
+	}
+	return replicas[0]
+}
+
+func cacheCommand(id string, key, value []byte) Command {
+	return Command{ID: id, Mutations: []Mutation{{Key: key, Value: value}}}
+}
+
+func BenchmarkCacheHBDBWrite(b *testing.B) {
+	r := loopbackVoters(b)
+	keys, value := cacheInputs()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	for i, key := range keys {
+		if _, err := r.Submit(ctx, cacheCommand("warm-"+strconv.Itoa(i), key, value)); err != nil {
+			b.Fatal(err)
+		}
+	}
+	ids := make([]string, b.N)
+	for i := range ids {
+		ids[i] = "timed-" + strconv.Itoa(i)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := range b.N {
+		if _, err := r.Submit(ctx, cacheCommand(ids[i], keys[i%corpusSize], value)); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.StopTimer()
+	if rev, err := r.Applied(); err != nil || rev != uint64(corpusSize+b.N) {
+		b.Fatalf("revision %d, error %v", rev, err)
+	}
+}
+
+func BenchmarkCacheHBDBLocalRead(b *testing.B) {
+	r := loopbackVoters(b)
+	keys, value := cacheInputs()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	for i, key := range keys {
+		if _, err := r.Submit(ctx, cacheCommand("warm-"+strconv.Itoa(i), key, value)); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := range b.N {
+		got, err := r.Get(keys[i%corpusSize])
+		if err != nil || !bytes.Equal(got, value) {
+			b.Fatalf("incorrect read: %v", err)
+		}
+	}
+}
+
+func packRESP(args ...[]byte) []byte {
+	var encoded bytes.Buffer
+	fmt.Fprintf(&encoded, "*%d\r\n", len(args))
+	for _, arg := range args {
+		fmt.Fprintf(&encoded, "$%d\r\n", len(arg))
+		encoded.Write(arg)
+		encoded.WriteString("\r\n")
+	}
+	return encoded.Bytes()
+}
+
+func redisConnection(b *testing.B) (net.Conn, *bufio.Reader) {
+	b.Helper()
+	address := os.Getenv("HBDB_BENCH_REDIS")
+	if address == "" {
+		b.Skip("HBDB_BENCH_REDIS must identify the isolated Redis primary")
+	}
+	conn, err := net.DialTimeout("tcp", address, time.Second)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() { _ = conn.Close() })
+	if err := conn.SetDeadline(time.Now().Add(2 * time.Minute)); err != nil {
+		b.Fatal(err)
+	}
+	return conn, bufio.NewReader(conn)
+}
+
+func benchmarkCacheRedisWrite(b *testing.B, wait bool) {
+	b.Helper()
+	conn, recv := redisConnection(b)
+	keys, value := cacheInputs()
+	requests := make([][]byte, len(keys))
+	waitRequest := packRESP([]byte("WAIT"), []byte("1"), []byte("1000"))
+	for i, key := range keys {
+		requests[i] = packRESP([]byte("SET"), key, value)
+		if wait {
+			requests[i] = append(requests[i], waitRequest...)
+		}
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := range b.N {
+		if _, err := conn.Write(requests[i%corpusSize]); err != nil {
+			b.Fatal(err)
+		}
+		line, err := recv.ReadSlice('\n')
+		if err != nil || !bytes.Equal(line, []byte("+OK\r\n")) {
+			b.Fatalf("SET response %q: %v", line, err)
+		}
+		if wait {
+			line, err = recv.ReadSlice('\n')
+			if err != nil || !(bytes.Equal(line, []byte(":1\r\n")) || bytes.Equal(line, []byte(":2\r\n"))) {
+				b.Fatalf("replica WAIT response %q: %v", line, err)
+			}
+		}
+	}
+}
+
+func BenchmarkCacheRedisWriteAsync(b *testing.B) {
+	benchmarkCacheRedisWrite(b, false)
+}
+
+func BenchmarkCacheRedisWriteWait(b *testing.B) {
+	benchmarkCacheRedisWrite(b, true)
+}
+
+func BenchmarkCacheRedisRead(b *testing.B) {
+	conn, recv := redisConnection(b)
+	keys, value := cacheInputs()
+	requests := make([][]byte, len(keys))
+	for i, key := range keys {
+		if _, err := conn.Write(packRESP([]byte("SET"), key, value)); err != nil {
+			b.Fatal(err)
+		}
+		line, err := recv.ReadSlice('\n')
+		if err != nil || !bytes.Equal(line, []byte("+OK\r\n")) {
+			b.Fatalf("SET response %q: %v", line, err)
+		}
+		requests[i] = packRESP([]byte("GET"), key)
+	}
+	read := make([]byte, len(value)+2)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := range b.N {
+		if _, err := conn.Write(requests[i%corpusSize]); err != nil {
+			b.Fatal(err)
+		}
+		line, err := recv.ReadSlice('\n')
+		if err != nil || !bytes.Equal(line, []byte("$256\r\n")) {
+			b.Fatalf("GET response %q: %v", line, err)
+		}
+		if _, err := io.ReadFull(recv, read); err != nil || !bytes.Equal(read[:len(value)], value) {
+			b.Fatalf("incorrect read: %v", err)
+		}
+	}
+}
+
+const cacheBatchSize = 16
+
+func BenchmarkCacheHBDBBatch16(b *testing.B) {
+	r := loopbackVoters(b)
+	keys, value := cacheInputs()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	batches := make([]Command, b.N)
+	for i := range batches {
+		mutations := make([]Mutation, cacheBatchSize)
+		for j := range mutations {
+			mutations[j] = Mutation{Key: keys[(i*cacheBatchSize+j)%len(keys)], Value: value}
+		}
+		batches[i] = Command{ID: "batch-" + strconv.Itoa(i), Mutations: mutations}
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for _, command := range batches {
+		if _, err := r.Submit(ctx, command); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.StopTimer()
+	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*cacheBatchSize), "ns/key")
+}
+
+func BenchmarkCacheRedisBatch16Wait(b *testing.B) {
+	conn, recv := redisConnection(b)
+	keys, value := cacheInputs()
+	requests := make([][]byte, len(keys)/cacheBatchSize)
+	for i := range requests {
+		args := [][]byte{[]byte("MSET")}
+		for j := range cacheBatchSize {
+			args = append(args, keys[i*cacheBatchSize+j], value)
+		}
+		requests[i] = append(packRESP(args...), packRESP([]byte("WAIT"), []byte("1"), []byte("1000"))...)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := range b.N {
+		if _, err := conn.Write(requests[i%len(requests)]); err != nil {
+			b.Fatal(err)
+		}
+		line, err := recv.ReadSlice('\n')
+		if err != nil || !bytes.Equal(line, []byte("+OK\r\n")) {
+			b.Fatalf("MSET response %q: %v", line, err)
+		}
+		line, err = recv.ReadSlice('\n')
+		if err != nil || !(bytes.Equal(line, []byte(":1\r\n")) || bytes.Equal(line, []byte(":2\r\n"))) {
+			b.Fatalf("replica WAIT response %q: %v", line, err)
+		}
+	}
+	b.StopTimer()
+	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*cacheBatchSize), "ns/key")
+}

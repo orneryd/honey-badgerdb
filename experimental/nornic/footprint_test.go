@@ -114,7 +114,7 @@ func BenchmarkPredicateMemory(b *testing.B) {
 // Sizes include every regular file after clean close, not allocated disk sectors.
 // Both encodings use identical Badger options, keys, sync policy and record count.
 func TestBadgerStorageFootprint(t *testing.T) {
-	if os.Getenv("NORNIC_FOOTPRINT_EXPERIMENT") != "1" {
+	if os.Getenv("HBDB_FOOTPRINT_EXPERIMENT") != "1" {
 		t.Skip("opt-in storage measurement")
 	}
 	const blocks = 256

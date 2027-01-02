@@ -1,0 +1,55 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/orneryd/nornicdb/pkg/storage
+cpu: Apple M2 Max
+BenchmarkNOR136WriteBehindCost/nodes=1/buffered-ack-4         	     250	     72700 ns/op	   1.87 MB/s	   15371 B/op	     129 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=1/buffered-ack-4         	     250	     65269 ns/op	   2.08 MB/s	   14072 B/op	     129 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=1/buffered-ack-4         	     250	     73142 ns/op	   1.86 MB/s	   14072 B/op	     129 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=1/buffered-ack-4         	     250	     77317 ns/op	   1.76 MB/s	   14072 B/op	     129 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=1/buffered-ack-4         	     250	     52707 ns/op	   2.58 MB/s	   14071 B/op	     129 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=1/buffered-ack-drain-4   	     250	    104933 ns/op	   1.30 MB/s	   23896 B/op	     301 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=1/buffered-ack-drain-4   	     250	     98592 ns/op	   1.38 MB/s	   23896 B/op	     301 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=1/buffered-ack-drain-4   	     250	    103808 ns/op	   1.31 MB/s	   23896 B/op	     301 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=1/buffered-ack-drain-4   	     250	     96766 ns/op	   1.41 MB/s	   23933 B/op	     301 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=1/buffered-ack-drain-4   	     250	     98563 ns/op	   1.38 MB/s	   23916 B/op	     301 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=1/synchronous-4          	     250	     44985 ns/op	   3.02 MB/s	   31968 B/op	     251 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=1/synchronous-4          	     250	     41617 ns/op	   3.27 MB/s	   31979 B/op	     251 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=1/synchronous-4          	     250	     43164 ns/op	   3.15 MB/s	   31968 B/op	     251 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=1/synchronous-4          	     250	     42735 ns/op	   3.18 MB/s	   31968 B/op	     251 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=1/synchronous-4          	     250	     30076 ns/op	   4.52 MB/s	   31969 B/op	     251 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=1/buffered-drain-sync-4  	     250	   4852096 ns/op	   0.03 MB/s	   23988 B/op	     302 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=1/buffered-drain-sync-4  	     250	   4924629 ns/op	   0.03 MB/s	   23952 B/op	     302 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=1/buffered-drain-sync-4  	     250	   4602689 ns/op	   0.03 MB/s	   23938 B/op	     302 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=1/buffered-drain-sync-4  	     250	   4951669 ns/op	   0.03 MB/s	   23967 B/op	     302 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=1/buffered-drain-sync-4  	     250	   4766164 ns/op	   0.03 MB/s	   23969 B/op	     302 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=1/direct-sync-4          	     250	   3995339 ns/op	   0.03 MB/s	   32019 B/op	     252 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=1/direct-sync-4          	     250	   4142881 ns/op	   0.03 MB/s	   32008 B/op	     252 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=1/direct-sync-4          	     250	   4080574 ns/op	   0.03 MB/s	   32002 B/op	     252 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=1/direct-sync-4          	     250	   4095488 ns/op	   0.03 MB/s	   32028 B/op	     252 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=1/direct-sync-4          	     250	   4050912 ns/op	   0.03 MB/s	   32019 B/op	     252 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=64/buffered-ack-4        	     250	    621434 ns/op	  14.01 MB/s	  408463 B/op	    4014 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=64/buffered-ack-4        	     250	    588696 ns/op	  14.79 MB/s	  408282 B/op	    4014 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=64/buffered-ack-4        	     250	    590466 ns/op	  14.74 MB/s	  409623 B/op	    4014 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=64/buffered-ack-4        	     250	    583150 ns/op	  14.93 MB/s	  406863 B/op	    4013 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=64/buffered-ack-4        	     250	    589483 ns/op	  14.77 MB/s	  408294 B/op	    4013 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=64/buffered-ack-drain-4  	     250	   1034371 ns/op	   8.41 MB/s	  794672 B/op	   10096 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=64/buffered-ack-drain-4  	     250	   1011632 ns/op	   8.60 MB/s	  794851 B/op	   10096 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=64/buffered-ack-drain-4  	     250	   1043240 ns/op	   8.34 MB/s	  794689 B/op	   10096 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=64/buffered-ack-drain-4  	     250	   1011016 ns/op	   8.61 MB/s	  793170 B/op	   10096 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=64/buffered-ack-drain-4  	     250	   1027376 ns/op	   8.47 MB/s	  794711 B/op	   10096 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=64/synchronous-4         	     250	    821414 ns/op	  10.60 MB/s	  700842 B/op	    9493 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=64/synchronous-4         	     250	    849782 ns/op	  10.24 MB/s	  700920 B/op	    9493 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=64/synchronous-4         	     250	    836380 ns/op	  10.41 MB/s	  700857 B/op	    9493 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=64/synchronous-4         	     250	    831648 ns/op	  10.47 MB/s	  700746 B/op	    9493 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=64/synchronous-4         	     250	    824803 ns/op	  10.55 MB/s	  700908 B/op	    9493 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=64/buffered-drain-sync-4 	     250	   7252463 ns/op	   1.20 MB/s	  794741 B/op	   10097 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=64/buffered-drain-sync-4 	     250	   7349044 ns/op	   1.18 MB/s	  796355 B/op	   10098 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=64/buffered-drain-sync-4 	     250	   7102116 ns/op	   1.23 MB/s	  794770 B/op	   10097 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=64/buffered-drain-sync-4 	     250	   7141886 ns/op	   1.22 MB/s	  796052 B/op	   10097 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=64/buffered-drain-sync-4 	     250	   7080244 ns/op	   1.23 MB/s	  794718 B/op	   10097 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=64/direct-sync-4         	     250	   7295800 ns/op	   1.19 MB/s	  701052 B/op	    9495 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=64/direct-sync-4         	     250	   7046716 ns/op	   1.24 MB/s	  701071 B/op	    9495 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=64/direct-sync-4         	     250	   6704911 ns/op	   1.30 MB/s	  701029 B/op	    9494 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=64/direct-sync-4         	     250	   6925923 ns/op	   1.26 MB/s	  701050 B/op	    9495 allocs/op
+BenchmarkNOR136WriteBehindCost/nodes=64/direct-sync-4         	     250	   6854037 ns/op	   1.27 MB/s	  700910 B/op	    9494 allocs/op
+PASS

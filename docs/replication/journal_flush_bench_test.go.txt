@@ -1,0 +1,28 @@
+package replication
+
+import (
+	"fmt"
+	"testing"
+
+	"github.com/orneryd/nornicdb/pkg/storage"
+	"github.com/stretchr/testify/require"
+)
+
+func BenchmarkEmbeddedJournalFlush(b *testing.B) {
+	engine := storage.NewMemoryEngine()
+	b.Cleanup(func() { require.NoError(b, engine.Close()) })
+	adapter, err := NewStorageAdapterWithWAL(engine, b.TempDir())
+	require.NoError(b, err)
+	b.Cleanup(func() { require.NoError(b, adapter.Close()) })
+	b.ReportAllocs()
+	b.ResetTimer()
+	for round := 0; round < b.N; round++ {
+		for key := 0; key < 8; key++ {
+			payload, err := storage.EncodeNodePayload(&storage.Node{ID: storage.NodeID(fmt.Sprintf("bench:%d-%d", round, key))})
+			require.NoError(b, err)
+			_, err = adapter.ApplyCommand(b.Context(), &Command{Type: CmdCreateNode, Data: payload}, WALQueued)
+			require.NoError(b, err)
+		}
+		require.NoError(b, adapter.FlushWAL())
+	}
+}

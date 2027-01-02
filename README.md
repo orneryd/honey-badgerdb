@@ -108,6 +108,8 @@ This table describes the pinned [NornicDB working revision](https://github.com/o
 
 ## Documentation
 
+- [Embedded Paxos KV deployment](docs/replication/paxos.md)
+- [NornicDB journal handoff and failover verification](docs/replication/embedded-journal-writer.md)
 - [Architecture, configuration, and compatibility](NORNIC.md)
 - [Transactions, iterators, TTL, and backup/restore](docs/quickstart.md)
 - [Data-file encryption algorithms and key requirements](docs/encryption-algorithms.md)

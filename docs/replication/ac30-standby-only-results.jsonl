@@ -1,0 +1,2 @@
+{"mode": "async", "acknowledged_graph_recovered": 8, "source_volume_at_original_path": false, "standby_constraint_present": false, "promotion_refused": true, "write_behind_enabled": true}
+{"mode": "quorum", "acknowledged_graph_recovered": 8, "source_volume_at_original_path": false, "standby_constraint_present": false, "promotion_refused": true, "write_behind_enabled": true}

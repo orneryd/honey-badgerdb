@@ -1,0 +1,218 @@
+package storage
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"math/rand"
+	"net"
+	"os"
+	"strconv"
+	"testing"
+	"time"
+)
+
+const projectionRows = 64
+
+func projectionInputs() ([]string, string) {
+	keys := make([]string, projectionRows)
+	for index := range keys {
+		keys[index] = fmt.Sprintf("projection:node-%04d", index)
+	}
+	raw := make([]byte, 192<<10)
+	_, _ = rand.New(rand.NewSource(41)).Read(raw)
+	return keys, base64.StdEncoding.EncodeToString(raw)
+}
+
+func benchmarkNornicProjection(b *testing.B, selected, disk bool) {
+	keys, blob := projectionInputs()
+	storeOptions := BadgerOptions{InMemory: !disk, Projected: true}
+	if disk {
+		storeOptions.DataDir = b.TempDir()
+		storeOptions.SyncWrites = true
+	}
+	engine, err := NewBadgerEngineWithOptions(storeOptions)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() { _ = engine.Close() })
+	ctx := b.Context()
+	for i, key := range keys {
+		if _, err := engine.CreateNode(ctx, &Node{
+			ID: NodeID(key), Labels: []string{"Probe"},
+			Properties: map[string]any{"kind": []string{"a", "b"}[i%2], "rank": int64(i), "blob": blob},
+		}); err != nil {
+			b.Fatal(err)
+		}
+	}
+	opts := StreamNodesOptions{Prefix: "projection:"}
+	if selected {
+		opts.Projection = []string{"kind", "rank"}
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		var total int64
+		count := 0
+		err := engine.StreamNodesWithOptions(ctx, opts, func(node *Node) error {
+			count++
+			if _, present := node.Properties["blob"]; present == selected {
+				return fmt.Errorf("incorrect blob projection")
+			}
+			if node.Properties["kind"] == "a" {
+				rank, ok := node.Properties["rank"].(int64)
+				if !ok {
+					return fmt.Errorf("unexpected rank type %T", node.Properties["rank"])
+				}
+				total += rank
+			}
+			return nil
+		})
+		if err != nil || count != projectionRows || total != 992 {
+			b.Fatalf("rows=%d total=%d error=%v", count, total, err)
+		}
+	}
+}
+
+func BenchmarkProjectedNornicSelected(b *testing.B) {
+	benchmarkNornicProjection(b, true, false)
+}
+
+func BenchmarkProjectedNornicFull(b *testing.B) {
+	benchmarkNornicProjection(b, false, false)
+}
+
+func BenchmarkProjectedNornicDiskSelected(b *testing.B) {
+	benchmarkNornicProjection(b, true, true)
+}
+
+func BenchmarkProjectedNornicDiskFull(b *testing.B) {
+	benchmarkNornicProjection(b, false, true)
+}
+
+func projectionRESP(args ...string) []byte {
+	var encoded bytes.Buffer
+	fmt.Fprintf(&encoded, "*%d\r\n", len(args))
+	for _, arg := range args {
+		fmt.Fprintf(&encoded, "$%d\r\n", len(arg))
+		encoded.WriteString(arg)
+		encoded.WriteString("\r\n")
+	}
+	return encoded.Bytes()
+}
+
+func readProjectionBulk(b *testing.B, reader *bufio.Reader, payload []byte) []byte {
+	contents, err := reader.ReadSlice('\n')
+	if err != nil || len(contents) < 4 || contents[0] != '$' {
+		b.Fatalf("incorrect bulk header %q: %v", contents, err)
+	}
+	length, err := strconv.Atoi(string(contents[1 : len(contents)-2]))
+	if err != nil || length < 0 || length+2 > len(payload) {
+		b.Fatalf("unexpected bulk length %d: %v", length, err)
+	}
+	if _, err := io.ReadFull(reader, payload[:length+2]); err != nil {
+		b.Fatal(err)
+	}
+	return payload[:length]
+}
+
+func benchmarkRedisProjection(b *testing.B, mode string) {
+	address := os.Getenv("HBDB_BENCH_REDIS")
+	if address == "" {
+		b.Skip("HBDB_BENCH_REDIS is required")
+	}
+	conn, err := net.DialTimeout("tcp", address, time.Second)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() { _ = conn.Close() })
+	if err := conn.SetDeadline(time.Now().Add(2 * time.Minute)); err != nil {
+		b.Fatal(err)
+	}
+	reader := bufio.NewReader(conn)
+	keys, blob := projectionInputs()
+	var pipeline bytes.Buffer
+	var document struct {
+		Kind string `json:"kind"`
+		Rank int    `json:"rank"`
+	}
+	for i, key := range keys {
+		key += ":" + mode
+		kind := []string{"a", "b"}[i%2]
+		var setup []byte
+		switch mode {
+		case "hash":
+			setup = projectionRESP("HSET", key, "kind", kind, "rank", strconv.Itoa(i), "blob", blob)
+			pipeline.Write(projectionRESP("HMGET", key, "kind", "rank"))
+		case "range":
+			setup = projectionRESP("SET", key, fmt.Sprintf("%s%04d%s", kind, i, blob))
+			pipeline.Write(projectionRESP("GETRANGE", key, "0", "4"))
+		case "full":
+			setup = projectionRESP("SET", key, fmt.Sprintf("{\"kind\":%q,\"rank\":%d,\"blob\":%q}", kind, i, blob))
+			pipeline.Write(projectionRESP("GET", key))
+		}
+		if _, err := conn.Write(setup); err != nil {
+			b.Fatal(err)
+		}
+		line, err := reader.ReadSlice('\n')
+		if err != nil || len(line) == 0 || !(line[0] == '+' || line[0] == ':') {
+			b.Fatalf("seed response %q: %v", line, err)
+		}
+	}
+	scratch := make([]byte, len(blob)+100)
+	b.ReportAllocs()
+	b.ResetTimer()
+	var payloadBytes int
+	for range b.N {
+		total := 0
+		payloadBytes = 0
+		if _, err := conn.Write(pipeline.Bytes()); err != nil {
+			b.Fatal(err)
+		}
+		for range keys {
+			var kind string
+			var rank int
+			switch mode {
+			case "hash":
+				prefix, readErr := reader.ReadSlice('\n')
+				if readErr != nil || !bytes.Equal(prefix, []byte("*2\r\n")) {
+					b.Fatalf("hash response %q: %v", prefix, readErr)
+				}
+				k := readProjectionBulk(b, reader, scratch)
+				payloadBytes += len(k)
+				kind = string(k)
+				n := readProjectionBulk(b, reader, scratch)
+				payloadBytes += len(n)
+				rank, err = strconv.Atoi(string(n))
+			case "range":
+				result := readProjectionBulk(b, reader, scratch)
+				payloadBytes += len(result)
+				kind = string(result[:1])
+				rank, err = strconv.Atoi(string(result[1:]))
+			case "full":
+				result := readProjectionBulk(b, reader, scratch)
+				payloadBytes += len(result)
+				err = json.Unmarshal(result, &document)
+				kind, rank = document.Kind, document.Rank
+			}
+			if err != nil {
+				b.Fatal(err)
+			}
+			if kind == "a" {
+				total += rank
+			}
+		}
+		if total != 992 {
+			b.Fatalf("total=%d", total)
+		}
+	}
+	b.StopTimer()
+	b.ReportMetric(float64(payloadBytes), "payload_B/scan")
+}
+
+func BenchmarkProjectedRedisHash(b *testing.B)  { benchmarkRedisProjection(b, "hash") }
+func BenchmarkProjectedRedisRange(b *testing.B) { benchmarkRedisProjection(b, "range") }
+func BenchmarkProjectedRedisFull(b *testing.B)  { benchmarkRedisProjection(b, "full") }

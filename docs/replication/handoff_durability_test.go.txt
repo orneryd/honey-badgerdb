@@ -1,0 +1,87 @@
+package replication
+
+import (
+	"fmt"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/orneryd/nornicdb/pkg/storage"
+	"github.com/stretchr/testify/require"
+)
+
+// Run by the handoff verifier in separate writer and reader processes.
+func TestEmbeddedJournalCrashFixture(t *testing.T) {
+	action := os.Getenv("HBDB_HANDOFF_ACTION")
+	if action == "" {
+		t.Skip("external crash fixture")
+	}
+	var key []byte
+	if os.Getenv("HBDB_HANDOFF_ENCRYPTED") == "1" {
+		key = []byte("fixture-key-only-for-testing-123")
+	}
+	engine := storage.NewMemoryEngine()
+	a, err := NewStorageAdapterWithWALKey(engine, os.Getenv("HBDB_HANDOFF_WAL"), key)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, engine.Close()) })
+	t.Cleanup(func() { require.NoError(t, a.Close()) })
+
+	const count = 137
+	if action == "write" {
+		for i := 1; i <= count; i++ {
+			data, err := storage.EncodeNodePayload(&storage.Node{ID: storage.NodeID(fmt.Sprintf("handoff:node-%03d", i))})
+			require.NoError(t, err)
+			mode := WALQueued
+			if i%11 == 0 {
+				mode = WALPublished
+			}
+			result, err := a.ApplyCommand(t.Context(), &Command{Type: CmdCreateNode, Data: data, Timestamp: time.Unix(int64(i), 0)}, mode)
+			require.NoError(t, err)
+			if mode == WALPublished {
+				require.Equal(t, uint64(i), result.Position)
+			}
+		}
+		require.NoError(t, a.FlushWAL())
+		fmt.Println("HBDB_HANDOFF_SYNCED")
+		for {
+			time.Sleep(time.Second)
+		}
+	}
+	require.Equal(t, "read", action)
+	entries, err := a.GetWALEntries(0, count+1)
+	require.NoError(t, err)
+	require.Len(t, entries, count)
+	position, err := a.GetWALPosition()
+	require.NoError(t, err)
+	require.Equal(t, uint64(count), position)
+	for i, entry := range entries {
+		id := storage.NodeID(fmt.Sprintf("handoff:node-%03d", i+1))
+		require.Equal(t, uint64(i+1), entry.Position)
+		require.Equal(t, CmdCreateNode, entry.Command.Type)
+		require.Equal(t, int64(i+1), entry.Command.Timestamp.Unix())
+		operations, _, err := decodeEntityCommandOperations(entry.Command.Type, entry.Command.Data)
+		require.NoError(t, err)
+		require.Len(t, operations, 1)
+		require.NoError(t, applyDirectEntityCommand(t.Context(), engine, entry.Command.Type, operations))
+		node, err := engine.GetNode(t.Context(), id)
+		require.NoError(t, err)
+		require.Equal(t, id, node.ID)
+	}
+}
+
+func BenchmarkEmbeddedJournalPublished(b *testing.B) {
+	engine := storage.NewMemoryEngine()
+	b.Cleanup(func() { require.NoError(b, engine.Close()) })
+	a, err := NewStorageAdapterWithWAL(engine, b.TempDir())
+	require.NoError(b, err)
+	b.Cleanup(func() { require.NoError(b, a.Close()) })
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		data, err := storage.EncodeNodePayload(&storage.Node{ID: storage.NodeID(fmt.Sprintf("handoff:node-%d", i))})
+		require.NoError(b, err)
+		result, err := a.ApplyCommand(b.Context(), &Command{Type: CmdCreateNode, Data: data, Timestamp: time.Now()}, WALPublished)
+		require.NoError(b, err)
+		require.Equal(b, uint64(i+1), result.Position)
+	}
+}
