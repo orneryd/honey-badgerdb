@@ -1,0 +1,97 @@
+"""Run the two phases of the native HA test in a disposable Linux guest."""
+import argparse
+import importlib.util
+import json
+import os
+from pathlib import Path
+import time
+
+fixture_path = Path(__file__).with_name("ac30-native-ha-fixture.py")
+spec = importlib.util.spec_from_file_location("ha_fixture", fixture_path)
+fixture = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(fixture)
+
+
+def configuration(node):
+    return [node.http, node.bolt, node.cluster]
+
+
+def boot_id():
+    return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+
+
+def prepare(binary, root):
+    records = {}
+    nodes = []
+    try:
+        for mode in ("async", "quorum"):
+            # Allocate four disjoint listeners while each pair is already running.
+            primary, standby = fixture.node_set(binary, root / mode, 2)
+            nodes.extend((primary, standby))
+            records[mode] = [configuration(primary), configuration(standby)]
+            standby.start(fixture.ha_settings(primary, "standby", mode))
+            primary.start(fixture.ha_settings(standby, "primary", mode))
+            fixture.wait_for(f"{mode} primary startup", lambda: primary.query("RETURN 1"))
+            fixture.wait_for(f"{mode} standby startup", lambda: standby.query("RETURN 1"))
+            archive = standby.directory / "store" / "ha-native"
+            initial = fixture.wait_for(f"{mode} baseline archive", lambda: fixture.staged(archive))
+            primary.query("CREATE CONSTRAINT guest_unique FOR (n:FailoverProbe) REQUIRE n.seq IS UNIQUE")
+            assert all(node.write_behind_enabled() for node in (primary, standby))
+            for number in range(8):
+                primary.write(number)
+                print(json.dumps({"mode": mode, "ack": number}), flush=True)
+            fixture.wait_for(f"{mode} complete native prefix",
+                             lambda: fixture.staged(archive)["Received"] >= initial["Received"] + 9)
+        with (root / "driver.json").open("x") as driver:
+            json.dump({"boot_id": boot_id(), "ports": records}, driver)
+            driver.flush()
+            os.fsync(driver.fileno())
+        parent = os.open(root, os.O_DIRECTORY)
+        try:
+            os.fsync(parent)
+        finally:
+            os.close(parent)
+        print(json.dumps({"armed": True, "boot_id": boot_id()}), flush=True)
+        # The external controller must reset the guest without a shutdown.
+        while True:
+            time.sleep(1)
+    finally:
+        for node in reversed(nodes):
+            node.close()
+
+
+def recover(binary, root):
+    driver = json.loads((root / "driver.json").read_text())
+    assert boot_id() != driver["boot_id"], "the guest did not reboot"
+    for mode, configured in driver["ports"].items():
+        primary, standby = (
+            fixture.Node(binary, root / mode / f"node-{index}", index, ports)
+            for index, ports in enumerate(configured, 1)
+        )
+        # The former primary is deliberately unavailable throughout recovery.
+        (primary.directory / "store").rename(primary.directory / "unavailable")
+        standby.start(fixture.ha_settings(primary, "standby", mode))
+        try:
+            fixture.wait_for(f"{mode} standby reboot", lambda: standby.query("RETURN 1"))
+            evidence = {"peer": primary.address, "resource": "disposable-linux-guest",
+                        "reference": "sysrq-reset-and-primary-store-removed", "powered_off": True}
+            status, reply = fixture.admin(standby, "/promote", evidence)
+            assert status == 200 and reply["role"] == "primary", (status, reply)
+            assert standby.records() == set(range(8))
+            assert standby.query(
+                "SHOW CONSTRAINTS YIELD name WHERE name = 'guest_unique' RETURN name"
+            ) == [["guest_unique"]]
+            print(json.dumps({"mode": mode, "guest_boot_changed": True,
+                              "graph_writes_recovered": 8, "post_checkpoint_constraint": True,
+                              "primary_volume_available": False}), flush=True)
+        finally:
+            standby.close()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("phase", choices=("prepare", "recover"))
+    parser.add_argument("binary", type=lambda path: str(Path(path).resolve()))
+    parser.add_argument("directory", type=lambda path: Path(path).resolve())
+    options = parser.parse_args()
+    {"prepare": prepare, "recover": recover}[options.phase](options.binary, options.directory)

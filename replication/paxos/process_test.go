@@ -31,6 +31,7 @@ import (
 	"time"
 
 	badger "github.com/orneryd/hbdb"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -242,8 +243,8 @@ func TestTLSProcessKillAndRejoin(t *testing.T) {
 		}, 10*time.Second, 80*time.Millisecond)
 	}
 	stopA := start("a", true)
-	start("b", true)
-	start("c", true)
+	stopB := start("b", true)
+	stopC := start("c", true)
 	for _, name := range voters {
 		wait(name)
 	}
@@ -282,6 +283,44 @@ func TestTLSProcessKillAndRejoin(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "acknowledged", string(value))
 	}
+	type receipt struct {
+		command Command
+		slot    uint64
+		err     error
+	}
+	committed := make(map[uint64]Command)
+	runContention := func(phase string, live []string, perVoter int) {
+		t.Helper()
+		previous := len(committed)
+		results := make(chan receipt, len(live)*perVoter)
+		for _, voter := range live {
+			go func() {
+				for i := range perVoter {
+					id := fmt.Sprintf("%s-%s-%d", phase, voter, i)
+					command := put(id, id)
+					command.Mutations = append(command.Mutations, Mutation{Key: []byte("shared"), Value: []byte(id)})
+					body, err := call(voter, "submit", &command)
+					var slot uint64
+					if err == nil {
+						err = json.Unmarshal(body, &slot)
+					}
+					results <- receipt{command: command, slot: slot, err: err}
+				}
+			}()
+		}
+		for range cap(results) {
+			result := <-results
+			if !assert.NoError(t, result.err, "%s", result.command.ID) {
+				continue
+			}
+			require.Positive(t, result.slot)
+			require.NotContains(t, committed, result.slot)
+			committed[result.slot] = result.command
+		}
+		require.Len(t, committed, previous+len(live)*perVoter)
+	}
+	runContention("all-voters", voters, 20)
+
 	acks := make(chan string, 50)
 	started := make(chan struct{})
 	var writes sync.WaitGroup
@@ -305,6 +344,7 @@ func TestTLSProcessKillAndRejoin(t *testing.T) {
 	time.Sleep(40 * time.Millisecond)
 	stopA()
 	writes.Wait()
+	runContention("surviving-majority", []string{"b", "c"}, 20)
 	after := put("after", "quorum")
 	_, err = call("b", "submit", &after)
 	require.NoError(t, err)
@@ -320,10 +360,47 @@ func TestTLSProcessKillAndRejoin(t *testing.T) {
 		require.Equal(t, key, string(value))
 	}
 	t.Logf("verified %d acknowledged load writes after losing voter a", len(acknowledged))
-	start("a", false)
+	stopA = start("a", false)
 	wait("a")
 	for _, key := range append(acknowledged, "first", "after", "concurrent-a", "concurrent-b") {
 		_, err := call("a", "get?key="+key, nil)
 		require.NoError(t, err)
 	}
+
+	var lastSlot uint64
+	for slot := range committed {
+		lastSlot = max(lastSlot, slot)
+	}
+	for _, voter := range voters {
+		_, err := call(voter, "catchup", nil)
+		require.NoError(t, err)
+		value, err := call(voter, "get?key=shared", nil)
+		require.NoError(t, err)
+		require.Equal(t, committed[lastSlot].ID, string(value))
+	}
+
+	stopA()
+	stopB()
+	stopC()
+	for _, voter := range voters {
+		start(voter, false)
+	}
+	for _, voter := range voters {
+		wait(voter)
+		for _, command := range committed {
+			value, err := call(voter, "get?key="+command.ID, nil)
+			require.NoError(t, err)
+			require.Equal(t, command.ID, string(value))
+		}
+		value, err := call(voter, "get?key=shared", nil)
+		require.NoError(t, err)
+		require.Equal(t, committed[lastSlot].ID, string(value))
+		lastCommand := committed[lastSlot]
+		body, err := call(voter, "submit", &lastCommand)
+		require.NoError(t, err)
+		var replaySlot uint64
+		require.NoError(t, json.Unmarshal(body, &replaySlot))
+		require.Equal(t, lastSlot, replaySlot)
+	}
+	t.Logf("verified %d contending commits and their last-slot value through a voter kill, rejoin, and full process restart", len(committed))
 }

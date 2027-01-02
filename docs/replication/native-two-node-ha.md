@@ -123,6 +123,35 @@ primary-only write. The quorum process was killed with an unacknowledged
 write in flight. These are process and volume-availability tests on a
 single host. [Raw process results](ac30-native-ha-results.jsonl)
 
+## Abrupt Linux guest reboot
+
+The [guest fixture](ac30-native-ha-guest-reboot.py) starts an async pair and
+a quorum pair on the guest filesystem. It captures eight acknowledged
+writes per mode on the host and waits for each standby's native archive.
+The controller then triggers an immediate Linux kernel reboot using SysRq
+`b`, with the database processes still running. The recovery phase checks
+that the guest boot ID changed, makes both primary stores unavailable,
+starts each standby and promotes it from its local archive.
+
+Run the fixture in a disposable Linux VM with no host data mounts. Copy the
+two Python fixtures and a Linux server build from the companion commit to
+the guest. Keep a copy of prepare-phase output outside the guest.
+
+```sh
+python3 ac30-native-ha-guest-reboot.py prepare ./nornic-ha ./guest-recovery
+# After the armed record appears, reset the disposable guest from its
+# controller without flushing filesystems or stopping the database.
+python3 ac30-native-ha-guest-reboot.py recover ./nornic-ha ./guest-recovery
+```
+
+Both modes promoted with all eight expected writes and the uniqueness
+constraint added after checkpointing. The tested guest was Ubuntu 24.04
+arm64 on Lima/VZ with a virtual disk. The physical host and SSD remained
+powered. Async recovery in this fixture waited for the standby archive to
+reach the tested cut before resetting the guest.
+
+[Raw guest recovery results](ac30-native-ha-guest-reboot-results.jsonl)
+
 ## Other modes and rolling upgrades
 
 The same NornicDB build passed the [existing real-server process

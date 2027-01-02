@@ -1,0 +1,2 @@
+{"mode": "async", "guest_boot_changed": true, "graph_writes_recovered": 8, "post_checkpoint_constraint": true, "primary_volume_available": false}
+{"mode": "quorum", "guest_boot_changed": true, "graph_writes_recovered": 8, "post_checkpoint_constraint": true, "primary_volume_available": false}

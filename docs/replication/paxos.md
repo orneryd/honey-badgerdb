@@ -206,3 +206,26 @@ cross-group transactions and running Paxos as a new NornicDB startup mode
 remain separate from this KV API.
 
 Protocol reference [Paxos Made Simple](https://lamport.azurewebsites.net/pubs/paxos-simple.pdf).
+
+## Durable quorum process qualification
+
+The deployment fixture runs three durable voters as separate TLS processes
+with distinct storage directories. It verifies 60 contending commits across
+all three voters and 40 more through the surviving majority after one voter
+is killed during writes. Each commit writes its own key and updates a shared
+key atomically. All three voters must agree that the shared key contains the
+value from the highest acknowledged slot once the failed voter rejoins.
+
+The fixture then kills the three voters and reopens each original volume
+with bootstrap disabled. Every voter must recover all 100 independently
+acknowledged keys and the same shared value. Retrying the last competing
+request at each voter must return its original slot.
+
+```sh
+go test -race ./replication/paxos -run '^TestTLSProcessKillAndRejoin$' -count=3 -v
+```
+
+Three macOS arm64 race runs and three Ubuntu 24.04 arm64 guest runs passed.
+This is a bounded process-level qualification using loopback TLS and one
+host. Deployment limits still depend on network RTT, storage latency,
+concurrent request volume, and retained log size.
