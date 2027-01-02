@@ -123,6 +123,31 @@ primary-only write. The quorum process was killed with an unacknowledged
 write in flight. These are process and volume-availability tests on a
 single host. [Raw process results](ac30-native-ha-results.jsonl)
 
+## Other modes and rolling upgrades
+
+The same NornicDB build passed the [existing real-server process
+fixture](check-server-failover.py) with write-behind in all four additional
+layouts tested. Standalone recovered 114 acknowledged writes from the
+original store. Raft, multi-region 3+1, and multi-region 3+3 recovered 11,
+10, and 37 acknowledgements respectively, then rejoined the old leader and
+caught it up through five new writes in each layout.
+
+```sh
+python3 docs/replication/check-server-failover.py /tmp/nornic-ha \
+  "$(mktemp -d)" standalone raft multi_region multi_region_remote_raft
+```
+
+With one peer on the previous NornicDB revision and one on the companion
+commit, each of four trials replicated eight graph writes. The trials
+covered async and quorum with the upgraded peer in either role. No mixed
+pair created a native checkpoint. An upgraded standby with an older
+primary refused native promotion after the test stopped the primary. All
+trials used write-behind and authenticated peer transport. This covers the
+two specific revisions in the latency comparison.
+
+[Other mode process results](ac30-native-ha-other-modes.jsonl) ·
+[Mixed-version smoke results](ac30-native-ha-mixed-versions.jsonl)
+
 ## Write acknowledgement latency
 
 A local Apple M2 Max ran the matched server workloads on loopback with Go

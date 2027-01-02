@@ -1,0 +1,4 @@
+{"mode": "async", "updated_role": "primary", "replicated_writes": 8, "native_promotion_unavailable": true}
+{"mode": "async", "updated_role": "standby", "replicated_writes": 8, "native_promotion_unavailable": true}
+{"mode": "quorum", "updated_role": "primary", "replicated_writes": 8, "native_promotion_unavailable": true}
+{"mode": "quorum", "updated_role": "standby", "replicated_writes": 8, "native_promotion_unavailable": true}
