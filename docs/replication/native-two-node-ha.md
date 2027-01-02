@@ -128,6 +128,7 @@ single host. [Raw process results](ac30-native-ha-results.jsonl)
 The [guest fixture](ac30-native-ha-guest-reboot.py) starts an async pair and
 a quorum pair on the guest filesystem. It captures eight acknowledged
 writes per mode on the host and waits for each standby's native archive.
+The harness syncs its own metadata before issuing the tested writes.
 The controller then triggers an immediate Linux kernel reboot using SysRq
 `b`, with the database processes still running. The recovery phase checks
 that the guest boot ID changed, makes both primary stores unavailable,

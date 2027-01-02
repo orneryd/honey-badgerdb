@@ -22,26 +22,17 @@ def boot_id():
 
 def prepare(binary, root):
     records = {}
-    nodes = []
+    pairs = {}
     try:
         for mode in ("async", "quorum"):
             # Allocate four disjoint listeners while each pair is already running.
             primary, standby = fixture.node_set(binary, root / mode, 2)
-            nodes.extend((primary, standby))
+            pairs[mode] = (primary, standby)
             records[mode] = [configuration(primary), configuration(standby)]
             standby.start(fixture.ha_settings(primary, "standby", mode))
             primary.start(fixture.ha_settings(standby, "primary", mode))
             fixture.wait_for(f"{mode} primary startup", lambda: primary.query("RETURN 1"))
             fixture.wait_for(f"{mode} standby startup", lambda: standby.query("RETURN 1"))
-            archive = standby.directory / "store" / "ha-native"
-            initial = fixture.wait_for(f"{mode} baseline archive", lambda: fixture.staged(archive))
-            primary.query("CREATE CONSTRAINT guest_unique FOR (n:FailoverProbe) REQUIRE n.seq IS UNIQUE")
-            assert all(node.write_behind_enabled() for node in (primary, standby))
-            for number in range(8):
-                primary.write(number)
-                print(json.dumps({"mode": mode, "ack": number}), flush=True)
-            fixture.wait_for(f"{mode} complete native prefix",
-                             lambda: fixture.staged(archive)["Received"] >= initial["Received"] + 9)
         with (root / "driver.json").open("x") as driver:
             json.dump({"boot_id": boot_id(), "ports": records}, driver)
             driver.flush()
@@ -51,13 +42,26 @@ def prepare(binary, root):
             os.fsync(parent)
         finally:
             os.close(parent)
+        # Persist harness metadata before the workload. The controller does
+        # not request any filesystem sync after observing acknowledgements.
+        for mode, (primary, standby) in pairs.items():
+            archive = standby.directory / "store" / "ha-native"
+            initial = fixture.wait_for(f"{mode} baseline archive", lambda: fixture.staged(archive))
+            primary.query("CREATE CONSTRAINT guest_unique FOR (n:FailoverProbe) REQUIRE n.seq IS UNIQUE")
+            assert all(node.write_behind_enabled() for node in (primary, standby))
+            for number in range(8):
+                primary.write(number)
+                print(json.dumps({"mode": mode, "ack": number}), flush=True)
+            fixture.wait_for(f"{mode} complete native prefix",
+                             lambda: fixture.staged(archive)["Received"] >= initial["Received"] + 9)
         print(json.dumps({"armed": True, "boot_id": boot_id()}), flush=True)
         # The external controller must reset the guest without a shutdown.
         while True:
             time.sleep(1)
     finally:
-        for node in reversed(nodes):
-            node.close()
+        for primary, standby in reversed(list(pairs.values())):
+            primary.close()
+            standby.close()
 
 
 def recover(binary, root):
