@@ -124,6 +124,56 @@ The companion branch also has an authenticated standby-only promotion and
 reseed procedure. The current process results are in the
 [native two-node HA guide](native-two-node-ha.md).
 
+## Direct-write comparison and snapshot ownership
+
+The [NornicDB consumer branch][ac30-consumer] pins HBDB's durable snapshot
+and private recovery-file publishers. The same snapshot publisher handles
+materialized snapshots, streamed snapshots, and native standby staging.
+NornicDB still supplies the graph and schema codec, write-behind visibility
+rules, and operator fencing decisions. HBDB owns physical file publication,
+physical WAL operations, journal scheduling, and the queue and drain
+barriers. HBDB receives typed options and callbacks at initialization.
+The test-only corpus and footprint controls use HBDB-prefixed names.
+
+The benchmark ran on an Apple M2 Max with Go 1.27.4 and GOMAXPROCS=4.
+Each entry is the median of five runs with 250 fixed-population update
+transactions. Both paths use the same WAL configuration. The sync rows
+include explicit WAL and Badger sync calls for both paths. The acceptance
+rows time the caller's return, with retention drains outside the timer.
+
+| Update batch | Buffered ACK | Buffered ACK and drain | Direct commit | Buffered drain and sync | Direct and sync |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 node | 72.70 µs | 98.59 µs | 42.73 µs | 4.852 ms | 4.081 ms |
+| 64 nodes | 589.48 µs | 1,027.38 µs | 831.65 µs | 7.142 ms | 6.926 ms |
+
+Write-behind shortened the measured acknowledgement time for 64-node
+updates. Direct writes were faster for the single-node fixture and for
+both workloads when each transaction drained and synced individually.
+The benchmark verifies that every node has its final version in the
+physical store after timing.
+
+```sh
+GOMAXPROCS=4 go test -tags noui,nolocalllm ./pkg/storage -run '^$' \
+  -bench '^BenchmarkNOR136WriteBehindCost$' -benchtime=250x -benchmem -count=5
+```
+
+[Raw direct-write comparison](write-behind-direct-benchmarks.txt)
+
+The updated consumer passed standalone crash recovery, Raft leader
+failover, both regional layouts, and async and quorum HA promotion and
+rejoin on real servers with write-behind enabled. Both HA standbys
+recovered their eight verified writes and the post-checkpoint constraint.
+
+A three-server Raft probe attempted concurrent Cypher writes at every
+endpoint. A follower rejected transaction commit with `not leader` in
+both the earlier build and the updated consumer. The graph transaction
+path still performs validation through its leader admission route.
+HBDB's standalone Paxos KV API accepts submissions at any voter. Enabling
+that path for Cypher needs ordered graph transaction validation, graph
+application and a durable retry receipt across restart and catch-up.
+
+[ac30-consumer]: https://github.com/orneryd/NornicDB/commit/d8aad2ac2c54ee3330c4fcc5604c4baef87e8b2e
+
 ## Real NornicDB server failover
 
 The [NornicDB integration candidate](https://github.com/orneryd/NornicDB/commit/431287b743f98adea5081f9e4b13d1bb993f7b43)
