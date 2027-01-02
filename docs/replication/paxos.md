@@ -103,6 +103,19 @@ sequenceDiagram
     C->>A: Fetch missing decided slots after restart
 ```
 
+## Consume chosen decisions locally
+
+An embedded consumer can call `ReadDecisions(lastConsumedSlot, 64)` to
+read a page of the local chosen prefix. Call `CatchUp` separately to
+receive missing decisions. Process entries in slot order. A slot whose
+`FirstForRequest` field is false repeats a previously chosen request ID
+and advances the consumer cursor without applying the command again.
+Persist the cursor with any effects that must survive restart. The HBDB
+watermark covers the HBDB key-value state. The consumer owns the
+durability and visibility of its own materialized state.
+
+[NornicDB graph commit integration and validation gates](nornicdb-paxos-handoff.md)
+
 ## Provision a durable three-voter group
 
 1. Pick one immutable group name, for example `customer-kv-v1`, and voter IDs

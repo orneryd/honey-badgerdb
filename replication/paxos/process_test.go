@@ -26,6 +26,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -142,6 +143,18 @@ func TestPaxosReplicaProcess(t *testing.T) {
 				return
 			}
 			_ = json.NewEncoder(w).Encode(slot)
+		case "/fixture/decisions":
+			after, err := strconv.ParseUint(req.URL.Query().Get("after"), 10, 64)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			page, err := replica.ReadDecisions(after, 64)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusServiceUnavailable)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(page)
 		case "/fixture/get":
 			value, err := replica.Get([]byte(req.URL.Query().Get("key")))
 			if err != nil {
@@ -401,6 +414,28 @@ func TestTLSProcessKillAndRejoin(t *testing.T) {
 		var replaySlot uint64
 		require.NoError(t, json.Unmarshal(body, &replaySlot))
 		require.Equal(t, lastSlot, replaySlot)
+
+		var cursor uint64
+		var verified int
+		for {
+			body, err := call(voter, "decisions?after="+strconv.FormatUint(cursor, 10), nil)
+			require.NoError(t, err)
+			var page []Decision
+			require.NoError(t, json.Unmarshal(body, &page))
+			if len(page) == 0 {
+				break
+			}
+			for _, decision := range page {
+				require.Equal(t, cursor+1, decision.Slot)
+				cursor = decision.Slot
+				if command, found := committed[decision.Slot]; found {
+					require.True(t, decision.FirstForRequest)
+					require.Equal(t, command, decision.Command)
+					verified++
+				}
+			}
+		}
+		require.Equal(t, len(committed), verified)
 	}
 	t.Logf("verified %d contending commits and their last-slot value through a voter kill, rejoin, and full process restart", len(committed))
 }

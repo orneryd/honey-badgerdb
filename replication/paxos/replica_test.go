@@ -357,3 +357,62 @@ func TestEphemeralReplicasUseFreshProcessMembership(t *testing.T) {
 	_, err = fresh.Submit(ctx, put("fresh", "new cohort"))
 	require.NoError(t, err)
 }
+
+func TestReadDecisionsRestartAndRejoin(t *testing.T) {
+	cluster := newCluster(t)
+	a := cluster.start(t, "a")
+	b := cluster.start(t, "b")
+	cluster.start(t, "c")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	first := put("operation", "first")
+	_, err := a.Submit(ctx, first)
+	require.NoError(t, err)
+	cluster.network.remove(t, "a")
+
+	second := put("later", "second")
+	_, err = b.Submit(ctx, second)
+	require.NoError(t, err)
+	a = cluster.start(t, "a")
+	prefix, err := a.ReadDecisions(0, 64)
+	require.NoError(t, err)
+	require.Equal(t, []Decision{{Slot: 1, Command: first, FirstForRequest: true}}, prefix)
+
+	position, err := a.CatchUp(ctx)
+	require.NoError(t, err)
+	require.Equal(t, uint64(2), position)
+	page, err := a.ReadDecisions(1, 1)
+	require.NoError(t, err)
+	require.Equal(t, []Decision{{Slot: 2, Command: second, FirstForRequest: true}}, page)
+	page[0].Command.Mutations[0].Value[0] = 'x'
+	page, err = a.ReadDecisions(1, 64)
+	require.NoError(t, err)
+	require.Equal(t, second, page[0].Command)
+	page, err = a.ReadDecisions(2, 64)
+	require.NoError(t, err)
+	require.Empty(t, page)
+	_, err = a.ReadDecisions(0, 0)
+	require.Error(t, err)
+}
+
+func TestReadDecisionsMarksDuplicateChosenRequest(t *testing.T) {
+	replica := newCluster(t).start(t, "a")
+	first := put("operation", "first")
+	duplicate := put("operation", "other")
+	updated, err := replica.learn(1, first)
+	require.NoError(t, err)
+	require.True(t, updated)
+	updated, err = replica.learn(2, duplicate)
+	require.NoError(t, err)
+	require.False(t, updated)
+	page, err := replica.ReadDecisions(0, 2)
+	require.NoError(t, err)
+	require.Equal(t, []Decision{
+		{Slot: 1, Command: first, FirstForRequest: true},
+		{Slot: 2, Command: duplicate},
+	}, page)
+	value, err := replica.Get([]byte("operation"))
+	require.NoError(t, err)
+	require.Equal(t, []byte("first"), value)
+}
