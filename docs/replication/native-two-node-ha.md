@@ -36,6 +36,27 @@ flowchart TD
     G --> H[Install the checkpoint and resume projection after its cursor]
 ```
 
+## Configure the pair
+
+Set these existing options at NornicDB startup. Use a stable, distinct node
+ID and persistent store directory for each server.
+
+| NornicDB setting | Primary | Standby |
+| --- | --- | --- |
+| `NORNICDB_CLUSTER_MODE` | `ha_standby` | `ha_standby` |
+| `NORNICDB_CLUSTER_HA_ROLE` | `primary` | `standby` |
+| `NORNICDB_CLUSTER_NODE_ID` | The primary's stable ID | The standby's stable ID |
+| `NORNICDB_CLUSTER_BIND_ADDR` | Local replication listener | Local replication listener |
+| `NORNICDB_CLUSTER_ADVERTISE_ADDR` | Reachable primary replication address | Reachable standby replication address |
+| `NORNICDB_CLUSTER_HA_PEER_ADDR` | Standby's advertised replication address | Primary's advertised replication address |
+| `NORNICDB_CLUSTER_REPLICATION_SECRET` | Shared secret from your secret store | Same secret |
+| `NORNICDB_CLUSTER_HA_SYNC_MODE` | `async` or `quorum` | Policy to use if this node becomes primary |
+| `NORNICDB_ASYNC_WRITES_ENABLED` | `true` to enable write-behind | Same setting |
+
+Write-behind controls local graph write buffering. The HA sync mode controls
+when the primary acknowledges replication. NornicDB reads these settings
+and passes its storage options through the HBDB API.
+
 ## Promote and rejoin
 
 1. Configure the existing HA standby mode and peer authentication on both
@@ -101,5 +122,37 @@ writes across reseed and restart. Async omitted the intentionally isolated
 primary-only write. The quorum process was killed with an unacknowledged
 write in flight. These are process and volume-availability tests on a
 single host. [Raw process results](ac30-native-ha-results.jsonl)
+
+## Write acknowledgement latency
+
+A local Apple M2 Max ran the matched server workloads on loopback with Go
+1.27.4. Both versions used peer authentication, encrypted storage and
+write-behind. Each pair ran 20 warm-up writes and 100 timed single-row
+HTTP transactions with one writer. Trial order alternated across the
+three pairs. The table reports the median of the three trial summaries.
+
+| Policy | Previous p50 | Native p50 | Previous p95 | Native p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Async | 0.622 ms | 0.589 ms | 1.101 ms | 0.942 ms |
+| Quorum | 20.334 ms | 47.274 ms | 31.215 ms | 66.528 ms |
+
+The async medians were within 0.04 ms. Quorum took about 2.3× as long in
+this fixture. It now waits for the durable native graph and schema receipt
+in addition to the existing graph acknowledgement. These timings apply
+to the loopback fixture, including its heartbeat and batching settings.
+
+Build the previous [NornicDB revision][previous] and the
+[companion commit][companion] with the same tags. Use the [latency
+runner](ac30-native-ha-latency.py) and a fresh directory.
+
+```sh
+python3 docs/replication/ac30-native-ha-latency.py \
+  docs/replication/ac30-native-ha-fixture.py \
+  /tmp/nornic-ha-previous /tmp/nornic-ha "$(mktemp -d)"
+```
+
+[Raw latency samples](ac30-native-ha-latency.jsonl)
+
+[previous]: https://github.com/orneryd/NornicDB/commit/a15d9b3c53443736b54b9281ca2cb2f162c0dc15
 
 [companion]: https://github.com/orneryd/NornicDB/commit/115583adebefd3fa20d53881c29c50b784b966fb
